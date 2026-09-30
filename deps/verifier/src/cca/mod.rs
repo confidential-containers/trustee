@@ -117,11 +117,13 @@ impl Verifier for CCA {
 
         if let InitDataHash::Value(expected_init_data_hash) = expected_init_data_hash {
             debug!("Check the binding of init data");
-            if *expected_init_data_hash
+            // The RPV is a fixed 64 bytes and the VMM zero-pads a shorter digest into it, so regularize as SGX/SNP/TDX do or sha256/sha384 init data can never match.
+            let expected_init_data_hash =
+                regularize_data(expected_init_data_hash, 64, "PERSONALIZATION_VALUE", "CCA");
+            if expected_init_data_hash
                 != base64::engine::general_purpose::STANDARD
                     .decode(&tcb.realm.cca_realm_personalization_value)
                     .context("Failed to decode base64")?
-                    .as_slice()
             {
                 bail!("init data hash is different from that in CCA token");
             }
