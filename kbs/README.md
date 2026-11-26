@@ -99,10 +99,17 @@ The parameters
 - `COCO_AS_INTEGRATION_TYPE`:  The KBS can connect to the CoCo AS in multiple ways. `COCO_AS_INTEGRATION_TYPE` can be set either to `grpc` or `builtin`. With `grpc` the KBS will make a remote connection to the AS. If you are manually building and configuring the components, you'll need to set them up so that this connection can be established. Similar to passport mode, the remote AS can be useful if secret provisioning and attestation verification are not in the same scope. With `builtin` the KBA uses the AS as a crate. This is recommended if you want to avoid the complexity of a remote connection.
 - `ALIYUN`: The kbs support aliyun KMS as secret storage backend. `true` to enable building this feature. By default it is `false`.
 - `EXTERNAL_PLUGIN`: Support for [external gRPC plugins](docs/ext_plugin.md). By default it is `true`. Set to `false` to build a KBS that cannot host external plugins.
+- `PROXY_PLUGIN` defaults to `false`. Set it to `true` to build the [HTTP proxy plugin](docs/plugins/proxy.md).
 
 ### Reproducible builds
 
 KBS supports [`SOURCE_DATE_EPOCH`](https://reproducible-builds.org/docs/source-date-epoch/). With it set, the resource-only KBS (`--no-default-features`) builds reproducibly in a pinned build environment. Other feature sets have not been verified.
+
+## HTTP proxy plugin
+
+The in-tree `proxy` plugin exposes named HTTP(S) backends through the KBS
+attestation token verifier and resource policy. See the [proxy plugin guide](docs/plugins/proxy.md)
+for configuration and a sample request.
 
 ## External Plugins
 
