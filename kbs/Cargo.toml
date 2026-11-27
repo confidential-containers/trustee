@@ -178,5 +178,5 @@ required-features = ["external-plugin"]
 
 [build-dependencies]
 tonic-prost-build.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 shadow-rs.workspace = true
