@@ -124,11 +124,10 @@ http-cache-reqwest = { version = "1.0.0-alpha.6", default-features = false, feat
     "url-standard",
     "reqwest-middleware",
 ] }
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true, features = ["serde"] }
 urlencoding = "2.1.3"
 url = "2.5.7"
 bitflags = { version = "2.13.0", features = ["serde"] }
-time.workspace = true
 tss-esapi = { version = "7.5", optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]

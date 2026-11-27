@@ -1,10 +1,9 @@
 use anyhow::Context;
 use intel_tee_quote_verification_rs::{sgx_ql_qv_result_t, sgx_ql_qv_supplemental_t};
+use jiff::Timestamp;
 use serde_json::{Map, Number, Value};
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 struct SgxQlQvResultWrapper(pub sgx_ql_qv_result_t);
 
@@ -152,10 +151,10 @@ fn get_sa_list(sa_list: &[c_char; 450]) -> Value {
 }
 
 fn format_rfc3339(timestamp: i64) -> anyhow::Result<String> {
-    OffsetDateTime::from_unix_timestamp(timestamp)
+    // A Timestamp displays as RFC 3339 in UTC, e.g. 2018-05-21T10:45:10Z.
+    Ok(Timestamp::from_second(timestamp)
         .with_context(|| format!("invalid or out-of-range unix timestamp: {timestamp}"))?
-        .format(&Rfc3339)
-        .with_context(|| format!("failed to format datetime to RFC3339: {timestamp}"))
+        .to_string())
 }
 
 #[cfg(test)]
