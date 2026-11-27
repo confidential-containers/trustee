@@ -25,12 +25,13 @@ fn main() -> Result<(), String> {
         Ok(epoch) => epoch
             .parse()
             .ok()
-            .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+            .and_then(|secs| jiff::Timestamp::from_second(secs).ok())
             .ok_or_else(|| format!("invalid SOURCE_DATE_EPOCH: {epoch}"))?
-            .fixed_offset(),
-        Err(_) => chrono::Local::now().fixed_offset(),
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC),
+        Err(_) => jiff::ZonedDateTime::now(),
     }
-    .to_rfc3339_opts(chrono::format::SecondsFormat::Millis, false);
+    .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
+    .to_string();
     println!("cargo:rustc-env=KBS_BUILD_DATE={}", build_date);
 
     #[cfg(feature = "coco-as-grpc")]
