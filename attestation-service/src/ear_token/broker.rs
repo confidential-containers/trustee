@@ -21,8 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
-use time::{Duration as TimeDuration, OffsetDateTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
 use crate::ear_token::EarTokenConfiguration;
@@ -335,12 +334,17 @@ impl EarAttestationTokenBroker {
             submods.insert(submod_name, appraisal);
         }
 
-        let now = OffsetDateTime::now_utc();
-        let iat = now.unix_timestamp();
-        let exp = now
-            .checked_add(TimeDuration::minutes(self.config.duration_min))
-            .ok_or(anyhow!("Token expiration overflow."))?
-            .unix_timestamp();
+        let iat = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("System clock is before the Unix epoch")?
+            .as_secs();
+        let iat = i64::try_from(iat)?;
+        let exp = self
+            .config
+            .duration_min
+            .checked_mul(60)
+            .and_then(|secs| iat.checked_add(secs))
+            .ok_or(anyhow!("Token expiration overflow."))?;
 
         let mut extensions = Extensions::new();
         extensions.register("iss", 1, RawValueKind::String)?;
