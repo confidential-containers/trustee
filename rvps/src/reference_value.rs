@@ -5,26 +5,34 @@
 
 //! reference value for RVPS
 
-use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Months, NaiveDateTime, Timelike, Utc};
+use anyhow::{Context, Result};
+use jiff::{RoundMode, Timestamp, TimestampRound, ToSpan, Unit, civil, tz::TimeZone};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::time::SystemTime;
 
 /// Default version of ReferenceValue
 pub const REFERENCE_VALUE_VERSION: &str = "0.1.0";
-pub const MONTHS_BEFORE_EXPIRATION: u32 = 12;
+pub const MONTHS_BEFORE_EXPIRATION: i32 = 12;
 
 /// Helper to deserialize an expired time
-fn primitive_date_time_from_str<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<DateTime<Utc>, D::Error> {
+fn primitive_date_time_from_str<'de, D: Deserializer<'de>>(d: D) -> Result<Timestamp, D::Error> {
     let s = <Option<&str>>::deserialize(d)?
         .ok_or_else(|| serde::de::Error::invalid_length(0, &"<TIME>"))?;
 
-    let ndt = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%SZ")
-        .map_err(|err| serde::de::Error::custom::<String>(err.to_string()))?;
+    civil::DateTime::strptime("%Y-%m-%dT%H:%M:%SZ", s)
+        .and_then(|dt| TimeZone::UTC.to_timestamp(dt))
+        .map_err(serde::de::Error::custom)
+}
 
-    Ok(DateTime::from_naive_utc_and_offset(ndt, Utc))
+/// Drop the sub-second part of a timestamp (rounding towards the past).
+/// Rounding down to whole seconds stays in range, so the fallback to the
+/// unrounded timestamp is never taken.
+fn truncate_to_second(ts: Timestamp) -> Timestamp {
+    ts.round(
+        TimestampRound::new()
+            .smallest(Unit::Second)
+            .mode(RoundMode::Floor),
+    )
+    .unwrap_or(ts)
 }
 
 /// The ReferenceValue struct contains metadata about the RV
@@ -46,7 +54,7 @@ pub struct ReferenceValue {
     /// the reference value is created. This can be set
     /// dynamically by extractors.
     #[serde(deserialize_with = "primitive_date_time_from_str")]
-    pub expiration: DateTime<Utc>,
+    pub expiration: Timestamp,
     /// The reference value can be any type suported by
     /// serde_json, including nested types.
     pub value: serde_json::Value,
@@ -66,10 +74,11 @@ impl ReferenceValue {
         Ok(ReferenceValue {
             version: REFERENCE_VALUE_VERSION.into(),
             name: String::new(),
-            expiration: Utc::now()
-                .with_nanosecond(0)
-                .and_then(|t| t.checked_add_months(Months::new(MONTHS_BEFORE_EXPIRATION)))
-                .ok_or_else(|| anyhow!("Failed to set time."))?,
+            expiration: truncate_to_second(Timestamp::now())
+                .to_zoned_datetime(TimeZone::UTC)
+                .checked_add(MONTHS_BEFORE_EXPIRATION.months())
+                .context("Failed to set reference value expiration")?
+                .timestamp(),
             value: serde_json::Value::Null,
         })
     }
@@ -86,10 +95,8 @@ impl ReferenceValue {
     }
 
     /// Set expired time of the ReferenceValue.
-    pub fn set_expiration(mut self, expiration: DateTime<Utc>) -> Self {
-        self.expiration = expiration
-            .with_nanosecond(0)
-            .expect("Set nanosecond failed.");
+    pub fn set_expiration(mut self, expiration: Timestamp) -> Self {
+        self.expiration = truncate_to_second(expiration);
         self
     }
 
@@ -105,9 +112,7 @@ impl ReferenceValue {
 
     /// Check whether reference value is expired
     pub fn expired(&self) -> bool {
-        let now: DateTime<Utc> = DateTime::from(SystemTime::now());
-
-        now > self.expiration
+        Timestamp::now() > self.expiration
     }
 
     /// Set artifact name for Reference Value
@@ -142,7 +147,7 @@ pub struct TrustedDigest {
 
 #[cfg(test)]
 mod test {
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use serde_json::json;
 
     use super::ReferenceValue;
@@ -153,7 +158,7 @@ mod test {
             .expect("create ReferenceValue failed.")
             .set_version("1.0.0")
             .set_name("artifact")
-            .set_expiration(Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap())
+            .set_expiration(Timestamp::UNIX_EPOCH)
             .set_value(serde_json::Value::String("abc".to_string()));
 
         assert_eq!(rv.version(), "1.0.0");
@@ -175,7 +180,7 @@ mod test {
             .expect("create ReferenceValue failed.")
             .set_version("1.0.0")
             .set_name("artifact")
-            .set_expiration(Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap())
+            .set_expiration(Timestamp::UNIX_EPOCH)
             .set_value(serde_json::Value::String("abcd".to_string()));
 
         assert_eq!(rv.version(), "1.0.0");
