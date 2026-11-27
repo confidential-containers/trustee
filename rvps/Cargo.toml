@@ -24,7 +24,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 hex.workspace = true
-chrono = { workspace = true, features = ["serde"] }
+jiff = { workspace = true, features = ["serde"] }
 clap = { workspace = true, optional = true }
 config.workspace = true
 key-value-storage.path = "../deps/key-value-storage"

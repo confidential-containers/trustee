@@ -148,23 +148,23 @@ impl Rvps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeDelta, Utc};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
     use serde_json::json;
 
     #[rstest]
-    #[case::expired(TimeDelta::hours(-1), None)]
-    #[case::valid(TimeDelta::hours(1), Some(json!(["value"])))]
+    #[case::expired(SignedDuration::from_hours(-1), None)]
+    #[case::valid(SignedDuration::from_hours(1), Some(json!(["value"])))]
     #[tokio::test]
     async fn query_skips_expired_reference_values(
-        #[case] expires_in: TimeDelta,
+        #[case] expires_in: SignedDuration,
         #[case] expected: Option<Value>,
     ) {
         let rvps = Rvps::new(Config::default()).await.unwrap();
         let rv = ReferenceValue::new()
             .unwrap()
             .set_name("rv")
-            .set_expiration(Utc::now() + expires_in)
+            .set_expiration(Timestamp::now() + expires_in)
             .set_value(json!(["value"]));
         rvps.storage
             .set("rv", &rv.to_bytes().unwrap(), SetParameters::default())
