@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 use strum::Display;
@@ -58,8 +58,8 @@ pub struct TcbInfoJson {
 pub struct TcbInfo {
     pub id: String,
     pub version: u8,
-    pub issue_date: DateTime<Utc>,
-    pub next_update: DateTime<Utc>,
+    pub issue_date: Timestamp,
+    pub next_update: Timestamp,
     pub fmspc: HexBytes<6>,
     pub pce_id: HexBytes<2>,
     pub tcb_type: u8,
@@ -112,7 +112,7 @@ pub enum TcbStatus {
 #[serde(rename_all = "camelCase")]
 pub struct TcbLevel {
     pub tcb: Tcb,
-    pub tcb_date: DateTime<Utc>,
+    pub tcb_date: Timestamp,
     pub tcb_status: TcbStatus,
     #[serde(
         rename = "advisoryIDs",
@@ -167,8 +167,8 @@ pub struct QeIdentity {
 pub struct EnclaveIdentity {
     pub id: String,
     pub version: u8,
-    pub issue_date: DateTime<Utc>,
-    pub next_update: DateTime<Utc>,
+    pub issue_date: Timestamp,
+    pub next_update: Timestamp,
     pub tcb_evaluation_data_number: u32,
     pub miscselect: HexBytes<4>,
     pub miscselect_mask: HexBytes<4>,
