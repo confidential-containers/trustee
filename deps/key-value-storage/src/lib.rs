@@ -214,11 +214,12 @@ pub(crate) fn expires_at_millis(ttl: Duration) -> Option<u64> {
 
 /// Check if the key is valid.
 ///
-/// The key is valid if it only contains ASCII alphanumeric characters, `-`, `_`, `.` or `/`.
+/// The key is valid if it only contains ASCII alphanumeric characters, `-`, `_`, `.`, `/` or `:`.
+/// `/` and `:` are what a reference value URI such as `rvps:///coco/kata/tdx/rtmr0:latest` needs.
 /// No spaces and other special characters are allowed to prevent SQL injection.
 pub(crate) fn is_valid_key(key: &str) -> bool {
     key.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
 }
 
 /// replace_base_dir replaces the leading `/opt/confidential-containers/` in the path with a new base path.
@@ -239,6 +240,23 @@ fn replace_base_dir(path: &Path, new_base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_is_valid_key() {
+        // Reference value URIs are used as keys verbatim, see rvps/docs/reference-value-uri.md.
+        for key in [
+            "key",
+            "repo/type/tag",
+            "rvps:///org/project/component",
+            "rvps:///coco/kata/tdx/rtmr0:latest",
+            "rvps:///confidential-containers/kata/measurements:v0.18.0",
+        ] {
+            assert!(is_valid_key(key), "{key:?} should be valid");
+        }
+        for key in ["a b", "a'b", "a\"b", "a;b", "a\\b", "a\nb", "a*b", "a%b"] {
+            assert!(!is_valid_key(key), "{key:?} should be invalid");
+        }
+    }
 
     #[test]
     fn test_key_value_storage_config() {
