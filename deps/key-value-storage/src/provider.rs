@@ -105,11 +105,14 @@ impl StorageProvider for KvStorageProvider {
 }
 
 /// Reject namespaces that are empty or could escape their intended location
-/// (e.g. path traversal in file-backed stores).
+/// (e.g. path traversal in file-backed stores). `:` is rejected too: the Redis
+/// backend stores `{namespace}:{key}` and keys may contain `:`, so a namespace
+/// with one could alias another namespace's keys.
 fn validate_namespace(namespace: &str) -> Result<()> {
     let valid = !namespace.is_empty()
         && !namespace.starts_with('/')
         && !namespace.ends_with('/')
+        && !namespace.contains(':')
         && namespace
             .split('/')
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
@@ -150,7 +153,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_namespaces_are_rejected() {
         let provider = memory_provider();
-        for bad in ["", "/abs", "trailing/", "a//b", "a/../b", "."] {
+        for bad in ["", "/abs", "trailing/", "a//b", "a/../b", ".", "a:b"] {
             assert!(
                 provider.get_or_register(bad).await.is_err(),
                 "namespace {bad:?} should be rejected"
