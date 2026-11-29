@@ -466,6 +466,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_local_fs_reference_value_uri_key() {
+        let work_dir = tempfile::tempdir().unwrap();
+        let local_fs = new_local_fs(&work_dir);
+        let key = "rvps:///coco/kata/tdx/rtmr0:latest";
+
+        local_fs.set(key, b"v", with_ttl(true, HOUR)).await.unwrap();
+        assert_eq!(local_fs.get(key).await.unwrap().unwrap(), b"v");
+        assert_eq!(local_fs.list().await.unwrap(), vec![key]);
+        assert_eq!(local_fs.delete(key).await.unwrap().unwrap(), b"v");
+    }
+
+    #[tokio::test]
     async fn test_local_fs_rejects_unsafe_keys() {
         let work_dir = tempfile::tempdir().unwrap();
         let local_fs = new_local_fs(&work_dir);
