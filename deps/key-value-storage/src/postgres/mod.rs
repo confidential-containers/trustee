@@ -92,11 +92,12 @@ impl PostgresClient {
         info!("Initializing PostgreSQL client");
         debug!("Connecting to PostgreSQL DB: {config:?}");
         let url = env::var(POSTGRES_URL_ENV_VAR).unwrap_or(format!(
-            "postgresql://{}@{}:{}/{}",
+            "postgresql://{}{}@{}:{}/{}",
+            config.username,
             config
                 .password
                 .map(|password| format!(":{password}"))
-                .unwrap_or(config.username.to_string()),
+                .unwrap_or_default(),
             config.host,
             config.port,
             config.db
