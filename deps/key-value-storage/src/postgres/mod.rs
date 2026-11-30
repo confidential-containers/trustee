@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
 use educe::Educe;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use sqlx::PgPool;
 use sqlx::{Row, postgres::PgPoolOptions, query};
@@ -81,6 +82,56 @@ impl Default for Config {
     }
 }
 
+/// `postgresql://user[:password]@host:port/db`, with the user and the password percent-encoded so that
+/// special characters (`@`, `/`, `:`, ...) do not break the URL.
+fn connection_url(config: &Config) -> String {
+    let encode = |v: &str| utf8_percent_encode(v, NON_ALPHANUMERIC).to_string();
+    let password = config
+        .password
+        .as_deref()
+        .map(|password| format!(":{}", encode(password)))
+        .unwrap_or_default();
+    format!(
+        "postgresql://{}{}@{}:{}/{}",
+        encode(&config.username),
+        password,
+        config.host,
+        config.port,
+        config.db
+    )
+}
+
+#[cfg(test)]
+mod connection_url_tests {
+    use super::*;
+
+    #[test]
+    fn special_characters_are_percent_encoded() {
+        let c = Config {
+            db: "kbs".into(),
+            username: "kbs".into(),
+            password: Some("ab12/x@y".into()),
+            port: 5432,
+            host: "postgres".into(),
+        };
+        let url = connection_url(&c);
+        assert_eq!(url, "postgresql://kbs:ab12%2Fx%40y@postgres:5432/kbs");
+        assert!(pg_connection_string::ConnectionString::from_str(&url).is_ok());
+    }
+
+    #[test]
+    fn without_password() {
+        let c = Config {
+            password: None,
+            ..Config::default()
+        };
+        assert_eq!(
+            connection_url(&c),
+            "postgresql://postgres@localhost:5432/postgres"
+        );
+    }
+}
+
 pub struct PostgresClient {
     pool: Arc<PgPool>,
     table: String,
@@ -91,17 +142,7 @@ impl PostgresClient {
     pub async fn new(config: Config, namespace: &str) -> Result<Self> {
         info!("Initializing PostgreSQL client");
         debug!("Connecting to PostgreSQL DB: {config:?}");
-        let url = env::var(POSTGRES_URL_ENV_VAR).unwrap_or(format!(
-            "postgresql://{}{}@{}:{}/{}",
-            config.username,
-            config
-                .password
-                .map(|password| format!(":{password}"))
-                .unwrap_or_default(),
-            config.host,
-            config.port,
-            config.db
-        ));
+        let url = env::var(POSTGRES_URL_ENV_VAR).unwrap_or_else(|_| connection_url(&config));
         let url = pg_connection_string::ConnectionString::from_str(&url)
             .map_err(|e| KeyValueStorageError::InitializeBackendFailed {
                 source: anyhow!("failed to parse PostgreSQL connection string: {e}"),
