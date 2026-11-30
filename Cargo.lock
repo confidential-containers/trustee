@@ -4647,6 +4647,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "educe",
+ "percent-encoding",
  "pg-connection-string",
  "redis",
  "rstest",
