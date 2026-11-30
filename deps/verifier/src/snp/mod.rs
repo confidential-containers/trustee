@@ -911,7 +911,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires network access to AMD KDS"]
     async fn fetch_vcek_from_live_kds() {
         let report = AttestationReport::from_bytes(VCEK_REPORT).unwrap();
         let generation = ProcessorGeneration::Milan;

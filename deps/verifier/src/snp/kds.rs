@@ -9,7 +9,7 @@ use http_cache_reqwest::{
 use reqwest::StatusCode;
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use std::{
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::{Duration, SystemTime},
 };
 use tracing::debug;
@@ -18,10 +18,11 @@ const MAX_ATTEMPTS: u32 = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+const CERTIFICATE_TTL: Duration = Duration::from_secs(60 * 60);
 
-static KDS_CLIENT: LazyLock<ClientWithMiddleware> = LazyLock::new(build_client);
+static KDS_CLIENT: LazyLock<ClientWithMiddleware> = LazyLock::new(|| build_client(CERTIFICATE_TTL));
 
-fn build_client() -> ClientWithMiddleware {
+fn build_client(ttl: Duration) -> ClientWithMiddleware {
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(Duration::from_secs(5))
@@ -31,10 +32,15 @@ fn build_client() -> ClientWithMiddleware {
         .expect("build KDS HTTP client");
     ClientBuilder::new(client)
         .with(Cache(HttpCache {
-            mode: CacheMode::Default,
-            manager: MokaManager::new(MokaCacheBuilder::new(1024).build()),
+            mode: CacheMode::ForceCache,
+            manager: MokaManager::new(MokaCacheBuilder::new(1024).time_to_live(ttl).build()),
             options: HttpCacheOptions {
                 cache_status_headers: true,
+                max_ttl: Some(ttl),
+                // ForceCache must not retain rate limits or other HTTP errors.
+                response_cache_mode_fn: Some(Arc::new(|_, response| {
+                    (response.status != 200).then_some(CacheMode::NoStore)
+                })),
                 ..Default::default()
             },
         }))
@@ -80,8 +86,9 @@ async fn download_vcek(client: &ClientWithMiddleware, url: &str) -> Result<Vec<u
         };
         let backoff = INITIAL_BACKOFF * (1 << attempt);
         let jitter = Duration::from_millis(rand::random_range(0..=250));
-        // Retry-After is a minimum, never truncate it. The outer fetch deadline
-        // cancels waits that exceed the total budget without sending early.
+
+        // Wait at least as long as Retry-After says.
+        // If the fetch deadline comes first, cancel the retry.
         let delay = retry_after
             .unwrap_or_default()
             .max(backoff)
@@ -92,7 +99,7 @@ async fn download_vcek(client: &ClientWithMiddleware, url: &str) -> Result<Vec<u
         debug!(url, ?delay, "Waiting before retrying KDS request");
         tokio::time::sleep(delay).await;
     }
-    unreachable!("every final attempt returns a result")
+    bail!("every final attempt returns a result")
 }
 
 fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
@@ -115,7 +122,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rate_limits_honor_retry_after() {
+    async fn cache_reuses_certificates_without_freshness_headers() {
+        for headers in [None, Some("no-cache"), Some("no-store")] {
+            let server = MockServer::start().await;
+            let mut response = ResponseTemplate::new(200).set_body_bytes(certificate());
+            if let Some(value) = headers {
+                response = response.insert_header("Cache-Control", value);
+            }
+            Mock::given(method("GET"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = build_client(CERTIFICATE_TTL);
+            for _ in 0..7 {
+                assert_eq!(
+                    download_vcek(&client, &server.uri()).await.unwrap(),
+                    certificate()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limits_honor_retry_after_and_are_not_cached() {
         let server = MockServer::start().await;
         let count = AtomicUsize::new(0);
         Mock::given(method("GET"))
@@ -129,13 +159,17 @@ mod tests {
             .expect(2)
             .mount(&server)
             .await;
-        let client = build_client();
+        let client = build_client(CERTIFICATE_TTL);
         let started = tokio::time::Instant::now();
         assert_eq!(
             download_vcek(&client, &server.uri()).await.unwrap(),
             certificate()
         );
         assert!(started.elapsed() >= Duration::from_secs(2));
+        assert_eq!(
+            download_vcek(&client, &server.uri()).await.unwrap(),
+            certificate()
+        );
     }
 
     #[tokio::test]
@@ -148,19 +182,40 @@ mod tests {
             .await;
         let started = tokio::time::Instant::now();
         let url = server.uri().replace("127.0.0.1", "localhost");
-        assert!(download_vcek(&build_client(), &url).await.is_err());
+        assert!(
+            download_vcek(&build_client(CERTIFICATE_TTL), &url)
+                .await
+                .is_err()
+        );
         assert!(started.elapsed() >= Duration::from_secs(7));
     }
 
     #[tokio::test]
-    async fn permanent_errors_are_not_retried() {
+    async fn permanent_errors_are_not_retried_or_cached() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(404))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
-        assert!(download_vcek(&build_client(), &server.uri()).await.is_err());
+        let client = build_client(CERTIFICATE_TTL);
+        for _ in 0..2 {
+            assert!(download_vcek(&client, &server.uri()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_certificates_are_downloaded_again() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(certificate()))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = build_client(Duration::from_millis(20));
+        download_vcek(&client, &server.uri()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        download_vcek(&client, &server.uri()).await.unwrap();
     }
 
     #[tokio::test]
@@ -169,7 +224,9 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
         let started = tokio::time::Instant::now();
-        let error = download_vcek(&build_client(), &url).await.unwrap_err();
+        let error = download_vcek(&build_client(CERTIFICATE_TTL), &url)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("Unable to send request"));
         assert!(started.elapsed() >= Duration::from_secs(7));
     }
@@ -184,7 +241,11 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(download_vcek(&build_client(), &server.uri()).await.is_err());
+        assert!(
+            download_vcek(&build_client(CERTIFICATE_TTL), &server.uri())
+                .await
+                .is_err()
+        );
     }
 
     #[test]
