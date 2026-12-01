@@ -412,6 +412,12 @@ ingress:
   #    hosts:
   #      - kbs.example.com
 
+# -- Restrict traffic to the AS and the RVPS with NetworkPolicies: only the KBS may reach the AS,
+# and only the AS may reach the RVPS. Disable it if you expose the AS or the RVPS on purpose.
+networkPolicy:
+  # -- Create the NetworkPolicies for the AS and the RVPS.
+  enabled: true
+
 # -- Expose the KBS Service via a NodePort.
 nodePort:
   # -- Enable a NodePort Service for KBS.
