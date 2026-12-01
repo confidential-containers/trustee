@@ -2,7 +2,20 @@
 # Licensed under the Apache License, Version 2.0, see LICENSE for details.
 # SPDX-License-Identifier: Apache-2.0
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} docker.io/library/rust:latest@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS builder
+FROM --platform=${BUILDPLATFORM:-linux/amd64} ubuntu:24.04@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9 AS builder
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    build-essential ca-certificates git rustup && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/src
+COPY rust-toolchain.toml .
+RUN rustup set profile minimal && rustc --version
+
 ARG ARCH=x86_64
 
 WORKDIR /usr/src/rvps
@@ -22,7 +35,7 @@ RUN if [ "$(uname -m)" != "${ARCH}" ]; then \
     rustup target add ${RUSTC_TARGET}; fi; \
     cargo install --bin rvps --path rvps ${TARGET_FLAG} --locked
 
-FROM debian:latest@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
+FROM ubuntu:24.04@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9
 
 LABEL org.opencontainers.image.source="https://github.com/confidential-containers/trustee/rvps"
 
