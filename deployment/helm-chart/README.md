@@ -433,6 +433,8 @@ Default **`values.yaml`** is intentionally small. Fixed on-disk paths for **Loca
 | kbs.tolerations | list | `[]` | Tolerations for scheduling KBS Pods onto tainted nodes. |
 | log_level | string | `"info"` | Container `RUST_LOG` for KBS, AS, and RVPS (`info`, `debug`, `warn`, `error`). |
 | nameOverride | string | `""` | Override the chart name used in labels and resource names. |
+| networkPolicy | object | `{"enabled":true}` | Restrict traffic to the AS and the RVPS with NetworkPolicies: only the KBS may reach the AS, and only the AS may reach the RVPS. Disable it if you expose the AS or the RVPS on purpose. |
+| networkPolicy.enabled | bool | `true` | Create the NetworkPolicies for the AS and the RVPS. |
 | nodePort | object | `{"enabled":false,"port":""}` | Expose the KBS Service via a NodePort. |
 | nodePort.enabled | bool | `false` | Enable a NodePort Service for KBS. |
 | nodePort.port | string | `""` | Fixed NodePort number; empty assigns a random port from the NodePort range. |
