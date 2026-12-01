@@ -2,7 +2,20 @@
 # Licensed under the Apache License, Version 2.0, see LICENSE for details.
 # SPDX-License-Identifier: Apache-2.0
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} docker.io/library/rust:1.95.0@sha256:f49565f188ee00bc2a18dd418183f2c5f23ef7d6e691890517ed341a598f67c3 AS builder
+FROM --platform=${BUILDPLATFORM:-linux/amd64} ubuntu:24.04@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9 AS builder
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    build-essential ca-certificates curl git libssl-dev pkg-config rustup && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/src
+COPY rust-toolchain.toml .
+RUN rustup set profile minimal && rustc --version
+
 ARG ARCH=x86_64
 ARG VERIFIER=all-verifier
 
@@ -10,7 +23,7 @@ WORKDIR /usr/src/attestation-service
 COPY . .
 
 # Install TPM Build Dependencies
-RUN apt-get update && apt-get install -y protobuf-compiler clang libtss2-dev cmake
+RUN apt-get update && apt-get install -y protobuf-compiler clang libtss2-dev cmake gpg
 
 # Install TDX Build Dependencies
 ARG DCAP_VERSION=1_27_100
@@ -26,9 +39,6 @@ ENV NVAT_USE_SYSTEM_LIB=1
 RUN mkdir -p /opt/nvat-lib && if [ "${ARCH}" = "x86_64" ]; then \
     curl -fsSL -o /tmp/cuda-keyring.deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb && \
     dpkg -i /tmp/cuda-keyring.deb && \
-    # Allow NVIDIA SHA-1 keys
-    mkdir -p /etc/crypto-policies/back-ends && \
-    printf '[hash_algorithms]\nsha1.second_preimage_resistance = 2028-02-01\n' > /etc/crypto-policies/back-ends/apt-sequoia.config && \
     apt-get update && apt-get install --no-install-recommends -y "libnvat-dev=${NVAT_VERSION}*" && \
     cp -a /usr/lib/x86_64-linux-gnu/libnvat.so* /opt/nvat-lib/ && \
     rm -rf /tmp/cuda-keyring.deb; fi

@@ -1,4 +1,17 @@
-FROM --platform=${BUILDPLATFORM:-linux/amd64} docker.io/library/rust:1.95.0@sha256:f49565f188ee00bc2a18dd418183f2c5f23ef7d6e691890517ed341a598f67c3 AS builder
+FROM --platform=${BUILDPLATFORM:-linux/amd64} ubuntu:24.04@sha256:7c06e91f61fa88c08cc74f7e1b7c69ae24910d745357e0dfe1d2c0322aaf20f9 AS builder
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    build-essential ca-certificates curl libssl-dev pkg-config rustup && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/src
+COPY rust-toolchain.toml .
+RUN rustup set profile minimal && rustc --version
+
 ARG BUILDPLATFORM=linux/amd64
 ARG ARCH=x86_64
 ARG ALIYUN=false
