@@ -584,16 +584,18 @@ pub(crate) fn parse_quote(quote_bin: &[u8]) -> Result<Quote<'_>> {
             })
         }
         (5, TEE_TYPE_TDX) => {
+            let type_offset = size_of::<QuoteHeader>();
+            let size_offset = type_offset + size_of::<QuoteV5Type>();
+            let offset = size_offset + size_of::<[u8; 4]>();
             let r#type = QuoteV5Type::from_bytes(
-                &quote_bin
-                    [size_of::<QuoteHeader>()..size_of::<QuoteHeader>() + size_of::<QuoteV5Type>()],
+                quote_bin
+                    .get(type_offset..size_offset)
+                    .context("TDX quote v5 is too short for the body type")?,
             )?;
-            let mut size: [u8; 4] = [0; 4];
-            size.copy_from_slice(
-                &quote_bin[size_of::<QuoteHeader>() + size_of::<QuoteV5Type>()
-                    ..size_of::<QuoteHeader>() + size_of::<QuoteV5Type>() + size_of::<[u8; 4]>()],
-            );
-            let offset = size_of::<QuoteHeader>() + size_of::<QuoteV5Type>() + size_of::<[u8; 4]>();
+            let size: [u8; 4] = quote_bin
+                .get(size_offset..offset)
+                .context("TDX quote v5 is too short for the body size")?
+                .try_into()?;
             let (body, body_size) = match r#type {
                 QuoteV5Type::TDX10 => {
                     let body = quote_bin
@@ -645,6 +647,21 @@ mod tests {
             Quote::V5 { header, .. } => u16::from_le_bytes(header.version),
         };
         assert_eq!(version, expected_version);
+    }
+
+    /// A truncated quote must be rejected with an error, never a panic.
+    #[rstest]
+    #[case("./test_data/occlum_quote.dat")]
+    #[case("./test_data/tdx_quote_4.dat")]
+    #[case("./test_data/tdx_quote_5.dat")]
+    fn test_parse_truncated_quote(#[case] quote_path: &str) {
+        let quote_bin = fs::read(quote_path).unwrap();
+        // Every length through the header and the v5 body type and size,
+        // then a cut in the middle and one byte short.
+        let n = quote_bin.len();
+        for len in (0..64).chain([n / 2, n - 1]) {
+            assert!(parse_quote(&quote_bin[..len]).is_err(), "length {len}");
+        }
     }
 
     #[rstest]
