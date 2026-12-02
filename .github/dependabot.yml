@@ -36,6 +36,9 @@ updates:
       docker:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "ubuntu"
+        update-types: ["version-update:semver-major"]
     cooldown:
       default-days: 7
 
