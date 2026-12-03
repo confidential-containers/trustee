@@ -47,6 +47,9 @@ pub(crate) mod intel_dcap;
 #[cfg(feature = "tpm-verifier")]
 pub mod tpm;
 
+#[cfg(feature = "az-snp-vtpm-verifier")]
+pub(crate) mod tpm_eventlog;
+
 #[cfg(feature = "nvidia-dpu-verifier")]
 pub mod nvidia_dpu;
 
