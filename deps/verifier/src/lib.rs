@@ -47,6 +47,9 @@ pub(crate) mod intel_dcap;
 #[cfg(feature = "tpm-verifier")]
 pub mod tpm;
 
+#[cfg(any(feature = "az-snp-vtpm-verifier", feature = "tpm-verifier"))]
+pub(crate) mod vtpm_eventlog;
+
 #[cfg(feature = "nvidia-dpu-verifier")]
 pub mod nvidia_dpu;
 
@@ -248,7 +251,7 @@ pub type TeeClass = String;
 
 /// Insert a verified eventlog as a `uefi_event_logs` claim -- a no-op if
 /// `ccel` is `None`.
-#[cfg(feature = "az-snp-vtpm-verifier")]
+#[cfg(any(feature = "az-snp-vtpm-verifier", feature = "tpm-verifier"))]
 pub(crate) fn extend_eventlog_claim(
     claim: &mut TeeEvidenceParsedClaim,
     ccel: Option<eventlog::CcEventLog>,
