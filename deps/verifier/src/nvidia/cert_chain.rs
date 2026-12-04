@@ -4,7 +4,7 @@
 //
 
 use anyhow::{Result, anyhow, bail};
-use asn1_rs::{FromDer, oid};
+use asn1_rs::{Any, Class, FromDer, OctetString, Oid, Tag, oid};
 use openssl::hash::MessageDigest;
 use openssl::stack::Stack;
 use openssl::x509::{X509, X509StoreContext, store::X509StoreBuilder};
@@ -139,12 +139,21 @@ impl NvidiaCertificateChain {
 
 pub fn get_fwid_from_cert(cert: &X509) -> Result<String> {
     let fwid_oid = oid!(2.23.133.5.4.1);
+    // TCG DiceTcbInfoAlias, {tcg-dice-TcbInfo 1} (DICE Attestation Architecture v1.1, 6.1.1.3)
+    let tcb_info_alias_oid = oid!(2.23.133.5.4.1.1);
 
     // OpenSSL bindings do not expose custom extensions
     // Parse the key using x509_parser
     let der: Vec<u8> = cert.to_der()?;
     let tbs_cert = X509Certificate::from_der(&der)?.1.tbs_certificate;
 
+    // Certificates with a TCG DiceTcbInfo under the alias OID:
+    // the FwId is the digest of the first entry in fwids.
+    if let Some(ext) = tbs_cert.get_extension_unique(&tcb_info_alias_oid)? {
+        return Ok(hex::encode(get_first_fwid_from_dice_tcb_info(ext.value)?));
+    }
+
+    // Otherwise the FwId is in 2.23.133.5.4.1 with a vendor-specific layout
     let value = tbs_cert
         .get_extension_unique(&fwid_oid)?
         .ok_or_else(|| anyhow!("FwId oid not found in the NVIDIA signing certificate"))?
@@ -158,6 +167,24 @@ pub fn get_fwid_from_cert(cert: &X509) -> Result<String> {
     Ok(hex::encode(fwid))
 }
 
+/// DiceTcbInfo ::= SEQUENCE { ..., fwids [6] IMPLICIT FWIDLIST OPTIONAL, ... }
+/// FWID ::= SEQUENCE { hashAlg OBJECT IDENTIFIER, digest OCTET STRING }
+fn get_first_fwid_from_dice_tcb_info(value: &[u8]) -> Result<Vec<u8>> {
+    let (_, tcb_info) = Any::from_der(value)?;
+    let mut fields = tcb_info.data;
+    while !fields.is_empty() {
+        let (rest, field) = Any::from_der(fields)?;
+        if field.header.class() == Class::ContextSpecific && field.header.tag() == Tag(6) {
+            let (_, fwid) = Any::from_der(field.data)?;
+            let (digest, _hash_alg) = Oid::from_der(fwid.data)?;
+            let (_, digest) = OctetString::from_der(digest)?;
+            return Ok(digest.as_ref().to_vec());
+        }
+        fields = rest;
+    }
+    bail!("FwId not found in the DiceTcbInfo extension")
+}
+
 pub fn certificate_fingerprint(cert: &X509) -> Result<String> {
     let s = hex::encode(cert.digest(MessageDigest::sha1())?);
     Ok(s)
@@ -169,7 +196,9 @@ mod tests {
     use openssl::x509::X509;
     use rstest::rstest;
 
-    use crate::nvidia::cert_chain::{NvidiaCertificateChain, get_fwid_from_cert};
+    use crate::nvidia::cert_chain::{
+        NvidiaCertificateChain, get_first_fwid_from_dice_tcb_info, get_fwid_from_cert,
+    };
 
     const EXPECTED_FWID: &str = "f5c384aebb579217a2c66b17ed0f28e6a9b8d639041acd7b4721cec004f7275494ba94bb5cdfdb3055ee051762b1f75d";
 
@@ -217,5 +246,53 @@ mod tests {
         .unwrap();
         let fwid = get_fwid_from_cert(&signing_cert).unwrap();
         assert_eq!(EXPECTED_FWID.to_string(), fwid);
+    }
+
+    // DER helpers for the DiceTcbInfo cases below (lengths < 256)
+    fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut v = match content.len() {
+            len @ 0..=127 => vec![tag, len as u8],
+            len => vec![tag, 0x81, u8::try_from(len).unwrap()],
+        };
+        v.extend_from_slice(content);
+        v
+    }
+
+    // 2.16.840.1.101.3.4.2.2 (sha384)
+    fn sha384_oid() -> Vec<u8> {
+        der(
+            0x06,
+            &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02],
+        )
+    }
+
+    // FWID ::= SEQUENCE { hashAlg OBJECT IDENTIFIER, digest OCTET STRING }
+    fn sha384_fwid(digest: &[u8]) -> Vec<u8> {
+        let mut fwid = sha384_oid();
+        fwid.extend(der(0x04, digest));
+        der(0x30, &fwid)
+    }
+
+    #[test]
+    // vendor [0] is skipped, the digest of the first FWID in fwids [6] is returned
+    fn test_parse_fwid_from_dice_tcb_info() {
+        let digest = [0xab; 48];
+        let mut fwids = sha384_fwid(&digest);
+        fwids.extend(sha384_fwid(&[0xcd; 48]));
+        let mut fields = der(0x80, b"NVIDIA");
+        fields.extend(der(0xa6, &fwids));
+        let fwid = get_first_fwid_from_dice_tcb_info(&der(0x30, &fields)).unwrap();
+        assert_eq!(fwid, digest);
+    }
+
+    #[rstest]
+    #[case::no_fwids(der(0x30, &der(0x80, b"NVIDIA")))]
+    #[case::empty_fwids(der(0x30, &der(0xa6, &[])))]
+    #[case::truncated_fwids(der(0x30, &[0xa6, 0x10, 0x30]))]
+    #[case::fwid_without_digest(der(0x30, &der(0xa6, &der(0x30, &sha384_oid()))))]
+    #[case::not_a_sequence(der(0x04, &[0x00; 4]))]
+    #[case::empty(vec![])]
+    fn test_parse_fwid_from_bad_dice_tcb_info(#[case] value: Vec<u8>) {
+        assert!(get_first_fwid_from_dice_tcb_info(&value).is_err());
     }
 }
