@@ -148,7 +148,11 @@ impl CcEventLog {
 fn collect_digests_by_index(ccel: &[EventlogEntry]) -> HashMap<u32, Vec<ElDigest>> {
     let mut result: HashMap<u32, Vec<ElDigest>> = HashMap::new();
 
-    for entry in ccel.iter() {
+    // EV_NO_ACTION events are informational and never extended.
+    let extended = ccel
+        .iter()
+        .filter(|entry| entry.event_type != TcgEventType::EvNoAction);
+    for entry in extended {
         let digests = result.entry(entry.index).or_default();
         for digest in entry.digests.iter() {
             digests.push(digest.clone());
