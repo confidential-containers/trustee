@@ -50,6 +50,9 @@ pub mod tpm;
 #[cfg(any(feature = "az-snp-vtpm-verifier", feature = "tpm-verifier"))]
 pub(crate) mod vtpm_eventlog;
 
+#[cfg(any(feature = "tdx-verifier", feature = "tpm-verifier"))]
+pub(crate) mod init_data_event;
+
 #[cfg(feature = "nvidia-dpu-verifier")]
 pub mod nvidia_dpu;
 

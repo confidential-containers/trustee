@@ -17,7 +17,9 @@ use tss_esapi::structures::Signature;
 use tss_esapi::traits::UnMarshall;
 
 use super::*;
+use crate::init_data_event::{check_init_data_event, has_init_data_event};
 use crate::vtpm_eventlog::verify_eventlog;
+use eventlog::CcEventLog;
 
 const INITDATA_PCR: usize = 8;
 const TPM_REPORT_DATA_SIZE: usize = 32;
@@ -179,35 +181,42 @@ fn verify_nonce(quote: &VtpmQuote, expected_report_data: &[u8]) -> Result<()> {
     }
 }
 
-fn verify_init_data(expected: &InitDataHash, quote: &VtpmQuote) -> Result<()> {
-    match expected {
-        InitDataHash::Value(expected_init_data_hash) => {
-            debug!("Check the binding of PCR{INITDATA_PCR}");
+/// Check that the initdata is bound to the quote.
+///
+/// AA binds it with an `InitData` event in the eventlog. Attesters that predate the event
+/// extended PCR 8 with the digest instead, so that is checked when the eventlog has no such
+/// event. `ccel` must have been replayed against the quote.
+fn verify_init_data(
+    expected: &InitDataHash,
+    quote: &VtpmQuote,
+    ccel: Option<&CcEventLog>,
+) -> Result<()> {
+    let InitDataHash::Value(expected_init_data_hash) = expected else {
+        debug!("No expected value, skipping init_data verification");
+        return Ok(());
+    };
 
-            // AA extends the PCR with the first 32 bytes of the initdata digest:
-            // sha256(0x00 * 32 || digest[..32])
-            let truncated = expected_init_data_hash
-                .first_chunk::<32>()
-                .context("initdata digest is shorter than 32 bytes")?;
-            let mut input = [0u8; 64];
-            input[32..].copy_from_slice(truncated);
-            let digest = openssl::sha::sha256(&input);
-
-            let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
-            let init_data_pcr = pcrs[INITDATA_PCR];
-            if &digest == init_data_pcr {
-                Ok(())
-            } else {
-                bail!(format!(
-                    "TPM PCR[{INITDATA_PCR}] doesn't match expected initdata hash"
-                ))
-            }
-        }
-        InitDataHash::NotProvided => {
-            debug!("No expected value, skipping init_data verification");
-            Ok(())
-        }
+    if let Some(ccel) = ccel.filter(|ccel| has_init_data_event(&ccel.log)) {
+        debug!("Check the InitData event in the eventlog");
+        return check_init_data_event(&ccel.log, expected_init_data_hash);
     }
+
+    debug!("Check the binding of PCR{INITDATA_PCR}");
+
+    // AA extends the PCR with the first 32 bytes of the initdata digest:
+    // sha256(0x00 * 32 || digest[..32])
+    let truncated = expected_init_data_hash
+        .first_chunk::<32>()
+        .context("initdata digest is shorter than 32 bytes")?;
+    let mut input = [0u8; 64];
+    input[32..].copy_from_slice(truncated);
+    let digest = openssl::sha::sha256(&input);
+
+    let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
+    if &digest != pcrs[INITDATA_PCR] {
+        bail!("TPM PCR[{INITDATA_PCR}] doesn't match expected initdata hash");
+    }
+    Ok(())
 }
 
 fn extend_claim(claim: &mut TeeEvidenceParsedClaim, quote: &VtpmQuote) -> Result<()> {
@@ -257,12 +266,12 @@ impl Verifier for TpmVerifier {
             verify_nonce(&quote, report_data)?;
         }
 
-        // 5. Verify init data hash
-        verify_init_data(expected_init_data_hash, &quote)?;
-
-        // 6. Replay the eventlog, if any, against the PCRs verified above
+        // 5. Replay the eventlog, if any, against the PCRs verified above
         let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
         let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
+
+        // 6. Verify init data hash
+        verify_init_data(expected_init_data_hash, &quote, ccel.as_ref())?;
 
         // 7. Parse claims
         let mut claims = parse_tee_evidence(&quote, &ak_public);
@@ -286,6 +295,7 @@ pub fn parse_tee_evidence(quote: &VtpmQuote, ak_public: &str) -> TeeEvidencePars
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     const TPM_EVIDENCE: &[u8] = include_bytes!("../../test_data/tpm_evidence.json");
 
@@ -373,7 +383,7 @@ mod tests {
         // Neither matches the fixture's PCR8, and neither may panic.
         for len in [16, 48] {
             let digest = vec![0xaa; len];
-            verify_init_data(&InitDataHash::Value(&digest), &quote).unwrap_err();
+            verify_init_data(&InitDataHash::Value(&digest), &quote, None).unwrap_err();
         }
     }
 
@@ -385,10 +395,59 @@ mod tests {
         evidence: TeeEvidence,
         report_data: &ReportData<'_>,
     ) -> Result<TeeEvidenceParsedClaim> {
+        evaluate_with_init_data(evidence, report_data, &InitDataHash::NotProvided).await
+    }
+
+    async fn evaluate_with_init_data(
+        evidence: TeeEvidence,
+        report_data: &ReportData<'_>,
+        init_data: &InitDataHash<'_>,
+    ) -> Result<TeeEvidenceParsedClaim> {
         let mut claims = TpmVerifier::default()
-            .evaluate(evidence, report_data, &InitDataHash::NotProvided)
+            .evaluate(evidence, report_data, init_data)
             .await?;
         Ok(claims.remove(0).0)
+    }
+
+    // Evidence from a GCP vTPM after AA recorded the InitData event for initdata with this
+    // SHA-256 digest, and one more event, in PCR 23. PCR 8 holds boot loader measurements.
+    const TPM_EVIDENCE_INITDATA: &str = include_str!("../../test_data/tpm_evidence_initdata.json");
+    const INITDATA_DIGEST: &str =
+        "6b3f88eb1477cf4d187aafec4ed818fdc87e8aa9bce7b3e53cd3413cbfe83ecd";
+
+    #[rstest]
+    #[case::matching_digest(INITDATA_DIGEST, true)]
+    #[case::other_digest(&"ab".repeat(32), false)]
+    #[tokio::test]
+    async fn test_checks_the_init_data_event(#[case] digest: &str, #[case] accepted: bool) {
+        let evidence = serde_json::from_str(TPM_EVIDENCE_INITDATA).unwrap();
+        let digest = hex::decode(digest).unwrap();
+
+        let result = evaluate_with_init_data(
+            evidence,
+            &ReportData::Value(EVENTLOG_REPORT_DATA),
+            &InitDataHash::Value(&digest),
+        )
+        .await;
+
+        assert_eq!(result.is_ok(), accepted, "{:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn test_init_data_event_cannot_be_left_out() {
+        // Without the eventlog the check falls back to PCR 8, which was never extended with
+        // the digest.
+        let mut evidence: TeeEvidence = serde_json::from_str(TPM_EVIDENCE_INITDATA).unwrap();
+        evidence["cc_eventlog"] = serde_json::Value::Null;
+        let digest = hex::decode(INITDATA_DIGEST).unwrap();
+
+        evaluate_with_init_data(
+            evidence,
+            &ReportData::Value(EVENTLOG_REPORT_DATA),
+            &InitDataHash::Value(&digest),
+        )
+        .await
+        .unwrap_err();
     }
 
     #[tokio::test]
