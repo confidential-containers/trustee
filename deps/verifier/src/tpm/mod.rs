@@ -186,19 +186,22 @@ fn verify_nonce(quote: &VtpmQuote, expected_report_data: &[u8]) -> Result<()> {
 /// AA binds it with an `InitData` event in the eventlog. Attesters that predate the event
 /// extended PCR 8 with the digest instead, so that is checked when the eventlog has no such
 /// event. `ccel` must have been replayed against the quote.
-fn verify_init_data(
-    expected: &InitDataHash,
+///
+/// Returns the digest if an event bound it.
+fn verify_init_data<'a>(
+    expected: &InitDataHash<'a>,
     quote: &VtpmQuote,
     ccel: Option<&CcEventLog>,
-) -> Result<()> {
-    let InitDataHash::Value(expected_init_data_hash) = expected else {
+) -> Result<Option<&'a [u8]>> {
+    let InitDataHash::Value(expected_init_data_hash) = *expected else {
         debug!("No expected value, skipping init_data verification");
-        return Ok(());
+        return Ok(None);
     };
 
     if let Some(ccel) = ccel.filter(|ccel| has_init_data_event(&ccel.log)) {
         debug!("Check the InitData event in the eventlog");
-        return check_init_data_event(&ccel.log, expected_init_data_hash);
+        check_init_data_event(&ccel.log, expected_init_data_hash)?;
+        return Ok(Some(expected_init_data_hash));
     }
 
     debug!("Check the binding of PCR{INITDATA_PCR}");
@@ -216,7 +219,7 @@ fn verify_init_data(
     if &digest != pcrs[INITDATA_PCR] {
         bail!("TPM PCR[{INITDATA_PCR}] doesn't match expected initdata hash");
     }
-    Ok(())
+    Ok(None)
 }
 
 fn extend_claim(claim: &mut TeeEvidenceParsedClaim, quote: &VtpmQuote) -> Result<()> {
@@ -271,10 +274,14 @@ impl Verifier for TpmVerifier {
         let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
 
         // 6. Verify init data hash
-        verify_init_data(expected_init_data_hash, &quote, ccel.as_ref())?;
+        let event_init_data = verify_init_data(expected_init_data_hash, &quote, ccel.as_ref())?;
 
         // 7. Parse claims
         let mut claims = parse_tee_evidence(&quote, &ak_public);
+        // PCR 8 does not hold the initdata when an event binds it.
+        if let Some(digest) = event_init_data {
+            claims["init_data"] = hex::encode(digest).into();
+        }
         extend_claim(&mut claims, &quote)?;
         crate::extend_eventlog_claim(&mut claims, ccel)?;
 
@@ -430,7 +437,10 @@ mod tests {
         )
         .await;
 
-        assert_eq!(result.is_ok(), accepted, "{:?}", result.err());
+        assert_eq!(result.is_ok(), accepted, "{:?}", result.as_ref().err());
+        if let Ok(claims) = result {
+            assert_eq!(claims["init_data"], hex::encode(digest));
+        }
     }
 
     #[tokio::test]
