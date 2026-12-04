@@ -58,9 +58,11 @@ macro_rules! parse_claim {
     };
 }
 
+/// `init_data` is the value of the `init_data` claim.
 pub fn generate_parsed_claim(
     quote: &Quote,
     cc_eventlog: Option<CcEventLog>,
+    init_data: &[u8],
     platform_info: &PlatformInfo,
 ) -> Result<TeeEvidenceParsedClaim> {
     let mut quote_map = Map::new();
@@ -179,7 +181,10 @@ pub fn generate_parsed_claim(
     parse_claim!(claims, "td_attributes", td_attributes);
 
     parse_claim!(claims, "report_data", quote.report_data());
-    parse_claim!(claims, "init_data", quote.mr_config_id());
+    claims.insert(
+        "init_data".to_string(),
+        serde_json::Value::String(hex::encode(init_data)),
+    );
 
     if let Some(piid) = platform_info.platform_instance_id {
         parse_claim!(claims, "platform_instance_id", &piid[..]);
@@ -319,7 +324,8 @@ mod tests {
             parse_platform_info(quote.cert_data().qe_certification_data.certificates)
                 .expect("parse platform info");
         let claims =
-            generate_parsed_claim(&quote, Some(ccel), &platform_info).expect("parse claim failed");
+            generate_parsed_claim(&quote, Some(ccel), quote.mr_config_id(), &platform_info)
+                .expect("parse claim failed");
         let expected_json_str =
             std::fs::read_to_string("./test_data/parse_tdx_claims_expected.json")
                 .expect("read expected json output failed");
@@ -327,6 +333,23 @@ mod tests {
             serde_json::from_str(&expected_json_str).expect("parsing expected json failed");
 
         assert_json_eq!(expected, claims);
+    }
+
+    #[test]
+    fn init_data_claim_uses_the_given_value() {
+        let quote_bin = std::fs::read("./test_data/tdx_quote_4.dat").expect("read quote failed");
+        let quote = parse_quote(&quote_bin).expect("parse quote");
+        let platform_info =
+            parse_platform_info(quote.cert_data().qe_certification_data.certificates)
+                .expect("parse platform info");
+        let claims = generate_parsed_claim(&quote, None, &[7; 48], &platform_info)
+            .expect("parse claim failed");
+
+        assert_eq!(claims["init_data"], hex::encode([7; 48]));
+        assert_eq!(
+            claims["quote"]["body"]["mr_config_id"],
+            hex::encode(quote.mr_config_id())
+        );
     }
 
     #[rstest]
