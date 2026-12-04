@@ -242,7 +242,8 @@ pub(crate) async fn api(
     let policy_data = json!(
         {
             "plugin": plugin,
-            "resource-path":resource_path,
+            "method": request.method().as_str(),
+            "resource-path": resource_path,
             "query": query,
         }
     );

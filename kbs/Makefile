@@ -7,6 +7,7 @@ VAULT ?= true
 GCP ?= false
 AWS ?= false
 EXTERNAL_PLUGIN ?= true
+PROXY_PLUGIN ?= false
 
 BUILD_ARCH := $(shell uname -m)
 ARCH ?= $(shell uname -m)
@@ -79,6 +80,10 @@ endif
 
 ifeq ($(EXTERNAL_PLUGIN), true)
   override FEATURES := $(FEATURES),external-plugin
+endif
+
+ifeq ($(PROXY_PLUGIN), true)
+  override FEATURES := $(FEATURES),proxy-plugin
 endif
 
 NVAT ?= true
