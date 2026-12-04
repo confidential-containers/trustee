@@ -460,6 +460,32 @@ mod tests {
         .unwrap_err();
     }
 
+    // Evidence from a GCP vTPM booted through GRUB: the firmware's eventlog, then the InitData
+    // event AA recorded in PCR 23.
+    const TPM_EVIDENCE_BOOT_LOG: &str = include_str!("../../test_data/tpm_evidence_boot_log.json");
+
+    #[tokio::test]
+    async fn test_replays_the_boot_log() {
+        let evidence = serde_json::from_str(TPM_EVIDENCE_BOOT_LOG).unwrap();
+        let digest = hex::decode(INITDATA_DIGEST).unwrap();
+
+        let claims = evaluate_with_init_data(
+            evidence,
+            &ReportData::Value(EVENTLOG_REPORT_DATA),
+            &InitDataHash::Value(&digest),
+        )
+        .await
+        .unwrap();
+
+        let events = claims["uefi_event_logs"].as_array().unwrap();
+        for pcr in [0, 4, 7, 8, 9, 23] {
+            assert!(
+                events.iter().any(|event| event["index"] == pcr),
+                "PCR {pcr}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn test_replays_the_eventlog_into_claims() {
         let evidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
