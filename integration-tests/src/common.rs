@@ -487,6 +487,12 @@ impl TestHarness {
         Ok(())
     }
 
+    pub async fn get_reference_value(&self, id: String) -> Result<String> {
+        info!("TEST: Getting Reference Value");
+        let token = self.sign_admin_token()?;
+        kbs_client::get_rv(KBS_URL.to_string(), Some(token), vec![], id).await
+    }
+
     pub async fn get_attestation_token_payload(
         &self,
         init_data: Option<String>,

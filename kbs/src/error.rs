@@ -71,6 +71,9 @@ pub enum Error {
     #[error("Access denied by policy")]
     PolicyDeny,
 
+    #[error("Reference value not found with id `{id}`")]
+    ReferenceValueNotFound { id: String },
+
     #[error("Resource not found")]
     ResourceNotFound { detail: String },
 
@@ -137,6 +140,7 @@ impl ResponseError for Error {
         let mut res = match self {
             Error::InvalidRequestPath { .. }
             | Error::PluginNotFound { .. }
+            | Error::ReferenceValueNotFound { .. }
             | Error::ResourceNotFound { .. } => HttpResponse::NotFound(),
             Error::PolicyDeny => HttpResponse::Forbidden(),
             _ => HttpResponse::Unauthorized(),
@@ -158,6 +162,7 @@ mod tests {
     #[rstest]
     #[case(Error::InvalidRequestPath{path: "test".into()}, StatusCode::NOT_FOUND)]
     #[case(Error::PluginNotFound{plugin_name: "test".into()}, StatusCode::NOT_FOUND)]
+    #[case(Error::ReferenceValueNotFound{id: "test".into()}, StatusCode::NOT_FOUND)]
     #[case(Error::ResourceNotFound{detail: "test".into()}, StatusCode::NOT_FOUND)]
     #[case(Error::PolicyDeny, StatusCode::FORBIDDEN)]
     #[case(Error::TokenNotFound, StatusCode::UNAUTHORIZED)]

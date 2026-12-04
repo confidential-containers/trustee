@@ -290,6 +290,9 @@ pub(crate) async fn api(
                 .await
                 .map_err(|e| Error::RvpsError {
                     message: format!("Failed to get reference_values: {e}").to_string(),
+                })?
+                .ok_or_else(|| Error::ReferenceValueNotFound {
+                    id: reference_value_id.clone(),
                 })?;
 
             Ok(HttpResponse::Ok()

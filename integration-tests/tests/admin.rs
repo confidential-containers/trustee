@@ -274,3 +274,35 @@ async fn set_secret(#[case] test_config: KbsConfigType, #[case] valid_key: bool)
 
     res
 }
+
+//
+// Query a reference value that is registered and one that is not.
+// A missing reference value is reported as ReferenceValueNotFound (HTTP 404).
+//
+#[rstest]
+#[serial(integration_ports)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn get_reference_value() -> Result<()> {
+    init_tracing();
+
+    let harness = TestHarness::new(KbsConfigType::EarTokenRemoteRvps.into()).await?;
+    harness.wait().await?;
+
+    harness
+        .set_reference_value("known".to_string(), serde_json::json!(["abc"]))
+        .await?;
+
+    let found = harness.get_reference_value("known".to_string()).await;
+    let missing = harness.get_reference_value("unknown".to_string()).await;
+
+    harness.cleanup().await?;
+
+    assert!(found?.contains("abc"));
+    let err = missing.expect_err("an unregistered reference value must not be found");
+    assert!(
+        err.to_string().contains("ReferenceValueNotFound"),
+        "unexpected error: {err}"
+    );
+
+    Ok(())
+}
