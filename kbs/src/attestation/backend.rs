@@ -514,16 +514,17 @@ impl AttestationService {
         Ok(())
     }
 
-    pub async fn query_reference_value(&self, reference_value_id: &str) -> anyhow::Result<String> {
+    /// Query reference values by id. Returns `None` if no reference value is
+    /// registered under the id.
+    pub async fn query_reference_value(
+        &self,
+        reference_value_id: &str,
+    ) -> anyhow::Result<Option<String>> {
         let reference_value = self.inner.query_reference_value(reference_value_id).await?;
 
-        match reference_value {
-            Some(reference_value) => {
-                let reference_value = serde_json::to_string(&reference_value)?;
-                Ok(reference_value)
-            }
-            None => bail!("No reference value found for the given id: {reference_value_id}"),
-        }
+        reference_value
+            .map(|value| serde_json::to_string(&value).map_err(Into::into))
+            .transpose()
     }
 }
 
