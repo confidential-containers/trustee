@@ -73,6 +73,10 @@ impl SeVerifier {
 
 #[async_trait]
 impl Verifier for SeVerifier {
+    fn binds_init_data(&self) -> bool {
+        false
+    }
+
     #[instrument(skip_all, name = "IBM SE")]
     async fn evaluate(
         &self,
