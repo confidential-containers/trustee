@@ -47,6 +47,7 @@ upstreams = [
 ]
 upstream_timeout_seconds = 30
 max_response_bytes = 8388608
+encrypt_response = false
 ```
 
 Configure at least one entry in `upstreams`. Each name must be a unique, nonempty
@@ -95,4 +96,19 @@ KBS policy could let a guest read or change sensitive data through the proxy.
 
 Give KBS only the access it needs on each upstream. In the KBS resource policy,
 allow only the paths and HTTP methods the guest needs.
->>>>>>> 24d00861 (fixup)
+
+## Encrypt responses
+
+By default the caller receives the upstream response body directly. Set
+`encrypt_response = true` in the proxy's `[[plugins]]` entry to have KBS return
+successful responses as JSON Web Encryption (JWE) objects. This applies to every
+configured upstream and all four supported methods. KBS uses the public key in
+the verified attestation token. The guest decrypts the response with the
+matching private key.
+
+For a GET, `kbs-client` handles attestation and decryption and prints the
+result as base64. To display the original page, run:
+
+```sh
+kbs-client --url "$KBS_URL" get-resource --plugin proxy --path web/index.html | base64 -d
+```

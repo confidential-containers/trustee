@@ -497,7 +497,11 @@ upstreams = [
 ]
 ```
 
-See the [proxy plugin guide](plugins/proxy.md) for policy, limits, and a client example.
+The optional boolean `encrypt_response` defaults to `false`. Set it to `true`
+in the proxy's `[[plugins]]` entry to encrypt successful responses to the
+guest's attested public key for every upstream and supported method.
+
+See the [proxy plugin guide](plugins/proxy.md) for policy, limits, and client examples.
 
 #### External Plugin Configuration
 

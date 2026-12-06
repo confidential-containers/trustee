@@ -23,6 +23,8 @@ pub struct ProxyUpstream {
 #[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
     pub upstreams: Vec<ProxyUpstream>,
+    #[serde(default)]
+    pub encrypt_response: bool,
     #[serde(default = "default_upstream_timeout_seconds")]
     pub upstream_timeout_seconds: u64,
     #[serde(default = "default_max_response_bytes")]
@@ -40,6 +42,7 @@ fn default_max_response_bytes() -> usize {
 pub struct Proxy {
     upstreams: HashMap<String, Url>,
     client: Client,
+    encrypt_response: bool,
     max_response_bytes: usize,
 }
 
@@ -92,6 +95,7 @@ impl TryFrom<ProxyConfig> for Proxy {
         Ok(Self {
             upstreams,
             client,
+            encrypt_response: config.encrypt_response,
             max_response_bytes: config.max_response_bytes,
         })
     }
@@ -181,7 +185,7 @@ impl ClientPlugin for Proxy {
         _path: &[&str],
         _method: &Method,
     ) -> PluginResult<bool> {
-        Ok(false)
+        Ok(self.encrypt_response)
     }
 }
 
@@ -219,6 +223,31 @@ mod tests {
     fn rejects_invalid_routing_config(#[case] value: Value) {
         let config = serde_json::from_value::<ProxyConfig>(value).unwrap();
         assert!(Proxy::try_from(config).is_err());
+    }
+
+    #[rstest]
+    #[case::default("", false)]
+    #[case::disabled("encrypt_response = false", false)]
+    #[case::enabled("encrypt_response = true", true)]
+    #[tokio::test]
+    async fn response_encryption_follows_config(
+        #[case] setting: &str,
+        #[case] expected: bool,
+    ) -> Result<()> {
+        let config: ProxyConfig = toml::from_str(&format!(
+            "upstreams = [{{ name = 'web', endpoint = 'https://web.example.com' }}]\n{setting}"
+        ))?;
+        let proxy = Proxy::try_from(config)?;
+        for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
+            assert_eq!(
+                proxy
+                    .encrypted(&[], &HashMap::new(), &["web"], &method)
+                    .await?,
+                expected,
+                "{method}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
