@@ -497,7 +497,12 @@ upstreams = [
 ]
 ```
 
-See the [proxy plugin guide](plugins/proxy.md) for policy, limits, and a client example.
+The optional boolean `encrypt_response` defaults to `true`. KBS encrypts
+successful responses to the guest's attested public key for every upstream
+and supported method. Set `encrypt_response = false` in the proxy's
+`[[plugins]]` entry if your clients require the raw upstream response body.
+
+See the [proxy plugin guide](plugins/proxy.md) for policy, limits, and client examples.
 
 #### External Plugin Configuration
 
