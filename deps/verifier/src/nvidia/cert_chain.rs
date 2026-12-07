@@ -139,7 +139,9 @@ impl NvidiaCertificateChain {
 
 pub fn get_fwid_from_cert(cert: &X509) -> Result<String> {
     let fwid_oid = oid!(2.23.133.5.4.1);
-    // TCG DiceTcbInfoAlias, {tcg-dice-TcbInfo 1} (DICE Attestation Architecture v1.1, 6.1.1.3)
+    // TCG DiceTcbInfoAlias, {tcg-dice-TcbInfo 1}
+    // DICE Attestation Architecture v1.1, 6.1.1.3 (unchanged in v1.2):
+    // https://trustedcomputinggroup.org/resource/dice-attestation-architecture/
     let tcb_info_alias_oid = oid!(2.23.133.5.4.1.1);
 
     // OpenSSL bindings do not expose custom extensions

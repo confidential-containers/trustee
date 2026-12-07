@@ -57,8 +57,10 @@ these as TCB claims.
 ## Local verifier
 The `Local` verifier will parse the hardware evidence (SPDM messages) and extract the measurements.
 The policy can then compare these measurements with reference values.
-The FWID is read from the TCG DiceTcbInfo extension (OID 2.23.133.5.4.1.1) of the device certificate
-when present, otherwise from the vendor extension (OID 2.23.133.5.4.1).
+The FWID is read from the TCG DiceTcbInfoAlias extension (OID 2.23.133.5.4.1.1) of the device
+certificate when present, otherwise from OID 2.23.133.5.4.1, which NVIDIA uses with a vendor-specific layout.
+See [DICE Attestation Architecture](https://trustedcomputinggroup.org/resource/dice-attestation-architecture/),
+section 6.1.1.3.
 
 ## Remote verifier
 The `Remote` verifier uses the NVIDIA NRAS service to validate the evidence.
