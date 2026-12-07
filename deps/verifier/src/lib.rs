@@ -278,6 +278,20 @@ pub enum InitDataHash<'a> {
     NotProvided,
 }
 
+/// The outcome of checking expected data against its binding in verified evidence.
+/// A binding mismatch will be an error from [`Verifier::evaluate`].
+pub enum DataBindingStatus {
+    /// Expected data was provided and its binding to the evidence was verified.
+    Bound,
+
+    /// Expected data was provided, but the verifier does not support checking
+    /// this binding for the given evidence.
+    Unsupported,
+
+    /// No expected data was provided, so no binding check was requested.
+    NotProvided,
+}
+
 /// Trait for converting types to hex strings
 pub trait ToHex {
     fn to_hex(&self) -> String;
@@ -290,6 +304,13 @@ impl ToHex for ReportData<'_> {
             ReportData::NotProvided => String::new(),
         }
     }
+}
+
+pub struct VerificationResult {
+    pub claims: TeeEvidenceParsedClaim,
+    pub tee_class: TeeClass,
+    pub init_data_binding: DataBindingStatus,
+    pub report_data_binding: DataBindingStatus,
 }
 
 #[async_trait]
@@ -330,7 +351,7 @@ pub trait Verifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>>;
+    ) -> Result<Vec<VerificationResult>>;
 
     /// Generate the supplemental challenge
     ///
