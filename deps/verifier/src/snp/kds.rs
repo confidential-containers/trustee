@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! KDS certificate retrieval. Certificate and report verification stay in the SNP verifier.
-
 use anyhow::{Context, Result, bail};
 use http_cache_reqwest::{
     Cache, CacheMode, HttpCache, HttpCacheOptions, MokaCacheBuilder, MokaManager,
@@ -84,6 +82,10 @@ async fn download_vcek(client: &ClientWithMiddleware, url: &str) -> Result<Vec<u
             }
             Err(error) => return Err(error).context("Unable to send request for VCEK"),
         };
+
+        // `1 << attempt` gives us 1, 2, 4, so the base wait doubles each time.
+        // Wait longer if Retry-After says to, then add up to 250 ms of jitter
+        // so clients don't all retry at once.
         let backoff = INITIAL_BACKOFF * (1 << attempt);
         let jitter = Duration::from_millis(rand::random_range(0..=250));
 
