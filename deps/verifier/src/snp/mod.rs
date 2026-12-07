@@ -380,7 +380,7 @@ impl Verifier for Snp {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let SnpEvidence {
             attestation_report: report,
             cert_chain,
@@ -537,7 +537,18 @@ impl Verifier for Snp {
 
         let claims_map = parse_tee_evidence(&report);
         let json = json!(claims_map);
-        Ok(vec![(json, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims: json,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Bound,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        }])
     }
 }
 

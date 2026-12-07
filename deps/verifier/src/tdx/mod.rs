@@ -50,7 +50,7 @@ impl Verifier for Tdx {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let tdx_evidence = serde_json::from_value::<TdxEvidence>(evidence)
             .context("Deserialize TDX Evidence failed.")?;
 
@@ -64,7 +64,18 @@ impl Verifier for Tdx {
         .await
         .context("TDX Verifier")?;
 
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Bound,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        }])
     }
 }
 
