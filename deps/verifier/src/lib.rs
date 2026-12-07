@@ -5,7 +5,7 @@ use anyhow::*;
 use async_trait::async_trait;
 use kbs_types::Tee;
 use key_value_storage::StorageProvider;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 pub mod sample;
@@ -280,6 +280,7 @@ pub enum InitDataHash<'a> {
 
 /// The outcome of checking expected data against its binding in verified evidence.
 /// A binding mismatch will be an error from [`Verifier::evaluate`].
+#[derive(Debug, Serialize)]
 pub enum DataBindingStatus {
     /// Expected data was provided and its binding to the evidence was verified.
     Bound,
@@ -306,6 +307,7 @@ impl ToHex for ReportData<'_> {
     }
 }
 
+#[derive(Debug, Serialize)]
 pub struct VerificationResult {
     pub claims: TeeEvidenceParsedClaim,
     pub tee_class: TeeClass,
