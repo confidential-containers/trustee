@@ -113,6 +113,10 @@ AS ships these default policies: `default_cpu`, `default_gpu`, `default_switch`,
 
 If multiple `policy_ids` are provided, only the first one is used for EAR token generation.
 
+The token records the policy id with the SHA-384 digest of the policy that was evaluated,
+for example `default@sha384:<hex>` for a CPU appraisal evaluated with `default_cpu`.
+A relying party can compare the digest with the policy file it expects.
+
 ## How to Use Policy
 
 For both [gRPC CoCo AS](../../protos/attestation.proto) and [Restful CoCo AS](./restful-as.md), we have a

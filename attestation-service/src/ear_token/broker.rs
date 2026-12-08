@@ -316,7 +316,10 @@ impl EarAttestationTokenBroker {
 
             appraisal.attester_claims = transformed_claims.attester_claims()?.into_raw_map()?;
             appraisal.verifier_claims = transformed_claims.verifier_claims().into_raw_map()?;
-            appraisal.policy_ids = vec![policy_ids[0].clone()];
+            appraisal.policy_ids = vec![format!(
+                "{}@sha384:{}",
+                policy_ids[0], policy_results.policy_hash
+            )];
             appraisal.update_status_from_trust_vector();
 
             if let Some(index) = tee_class_indices.get_mut(&tee_claims.tee_class) {
@@ -627,6 +630,61 @@ mod tests {
 
         let ear = Ear::from_jwt(&token, jsonwebtoken::Algorithm::ES256, &public_key).unwrap();
         ear.validate().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_policy_id_digest() {
+        let (_pkey, private_key_bytes, public_key_bytes) = generate_ec_keys().unwrap();
+        let mut private_key_file = NamedTempFile::new().unwrap();
+        private_key_file.write_all(&private_key_bytes).unwrap();
+        let config = EarTokenConfiguration {
+            signer: Some(TokenSignerConfig {
+                key_path: private_key_file.path().to_str().unwrap().to_string(),
+                cert_url: None,
+                cert_path: None,
+            }),
+            ..Default::default()
+        };
+        let storage = KeyValueStorageStructConfig::default()
+            .to_client_with_namespace(KeyValueStorageType::Memory, AS_POLICY_STORAGE_NAMESPACE)
+            .await
+            .unwrap();
+        let broker = EarAttestationTokenBroker::new(config, storage)
+            .await
+            .unwrap();
+        let public_key = DecodingKey::from_ec_pem(&public_key_bytes).unwrap();
+
+        let policy = include_str!("../../tests/coco-as/policy/opa/ear_no_rv_policy_cpu.rego");
+        let mut ids = vec![];
+        for policy in [policy.to_string(), format!("{policy}\n# changed\n")] {
+            broker
+                .set_policy("ear_no_rv_policy_cpu".into(), policy.clone())
+                .await
+                .unwrap();
+            let token = broker
+                .issue(
+                    vec![TeeClaims {
+                        tee: Tee::Sample,
+                        tee_class: "cpu".to_string(),
+                        claims: json!({"claim": "claim1"}),
+                        runtime_data_claims: json!({"runtime_data": "111"}),
+                        init_data_claims: json!({"initdata": "111"}),
+                    }],
+                    vec!["ear_no_rv_policy".into()],
+                    None,
+                )
+                .await
+                .unwrap();
+            let ear = Ear::from_jwt(&token, jsonwebtoken::Algorithm::ES256, &public_key).unwrap();
+
+            let digest = hex::encode(sha2::Sha384::digest(policy.as_bytes()));
+            assert_eq!(
+                ear.submods["cpu0"].policy_ids,
+                vec![format!("ear_no_rv_policy@sha384:{digest}")]
+            );
+            ids.push(ear.submods["cpu0"].policy_ids.clone());
+        }
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[tokio::test]
