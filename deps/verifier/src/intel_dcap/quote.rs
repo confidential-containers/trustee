@@ -22,7 +22,7 @@ const TEE_TYPE_TDX: u32 = 0x00000081;
 /// and `reserved` encodes `qe_svn[2] || pce_svn[2]`.
 #[repr(C)]
 #[derive(Debug, Pread)]
-pub(crate) struct QuoteHeader {
+pub struct QuoteHeader {
     ///< 0:  The version this quote structure.
     pub(crate) version: [u8; 2],
     ///< 2:  Describes the type of signature in the signature_data[] field.
@@ -86,7 +86,7 @@ pub(crate) struct QeCertificationData<'a> {
 
 #[repr(C)]
 #[derive(Debug)]
-pub(crate) struct QuoteCertificationData<'a> {
+pub struct QuoteCertificationData<'a> {
     quote_signature: QuoteSignature,
     pub(crate) qe_certification_data: QeCertificationData<'a>,
 }
@@ -94,7 +94,7 @@ pub(crate) struct QuoteCertificationData<'a> {
 /// SGX report body (SGX ECDSA quote v3, tee_type = 0x00000000)
 #[repr(C)]
 #[derive(Debug, Pread)]
-pub(crate) struct SgxReportBody {
+pub struct SgxReportBody {
     /// (  0) Security Version of the CPU
     pub(crate) cpu_svn: [u8; 16],
     /// ( 16) Which fields defined in SSA.MISC
@@ -176,7 +176,7 @@ impl fmt::Display for SgxReportBody {
 /// TDX report body (TDX ECDSA quote v4, and v5 TDX 1.0, tee_type = 0x00000081)
 #[repr(C)]
 #[derive(Debug, Pread)]
-pub(crate) struct TdxReportBody {
+pub struct TdxReportBody {
     ///<  0:  TEE_TCB_SVN Array
     pub(crate) tcb_svn: [u8; 16],
     ///< 16:  Measurement of the SEAM module
@@ -249,7 +249,7 @@ impl fmt::Display for TdxReportBody {
 /// TDX report body for quote v5 (TDX 1.5, tee_type = 0x00000081)
 #[repr(C)]
 #[derive(Debug, Pread)]
-pub(crate) struct TdxReportBodyV15 {
+pub struct TdxReportBodyV15 {
     ///<  0:  TEE_TCB_SVN Array
     pub(crate) tcb_svn: [u8; 16],
     ///< 16:  Measurement of the SEAM module
@@ -334,7 +334,7 @@ impl fmt::Display for TdxReportBodyV15 {
 
 #[repr(u16)]
 #[derive(Debug)]
-pub(crate) enum QuoteV5Type {
+pub enum QuoteV5Type {
     TDX10 = 2,
     TDX15 = 3,
 }
@@ -366,7 +366,7 @@ impl QuoteV5Type {
     }
 }
 
-pub(crate) enum QuoteV5Body {
+pub enum QuoteV5Body {
     Tdx10(TdxReportBody),
     Tdx15(TdxReportBodyV15),
 }
@@ -381,7 +381,7 @@ impl fmt::Display for QuoteV5Body {
 }
 
 /// A parsed Intel DCAP ECDSA quote.
-pub(crate) enum Quote<'a> {
+pub enum Quote<'a> {
     /// SGX Quote v3 (tee_type = 0x00000000)
     V3 {
         header: QuoteHeader,
@@ -537,7 +537,7 @@ fn parse_cert_data_at(
 /// - (3, 0x00000000) → [`Quote::V3`] (SGX)
 /// - (4, 0x00000081) → [`Quote::V4`] (TDX 1.0)
 /// - (5, 0x00000081) → [`Quote::V5`] (TDX 1.0 or 1.5)
-pub(crate) fn parse_quote(quote_bin: &[u8]) -> Result<Quote<'_>> {
+pub fn parse_quote(quote_bin: &[u8]) -> Result<Quote<'_>> {
     let header = quote_bin
         .pread::<QuoteHeader>(0)
         .context("parse quote header failed")?;
