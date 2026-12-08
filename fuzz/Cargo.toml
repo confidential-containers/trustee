@@ -1,0 +1,22 @@
+[package]
+name = "trustee-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+verifier = { path = "../deps/verifier", default-features = false, features = ["tdx-verifier"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "tdx_quote"
+path = "fuzz_targets/tdx_quote.rs"
+test = false
+doc = false
+bench = false

@@ -42,7 +42,7 @@ pub mod se;
 pub mod nvidia;
 
 #[cfg(any(feature = "tdx-verifier", feature = "sgx-verifier"))]
-pub(crate) mod intel_dcap;
+pub mod intel_dcap;
 
 #[cfg(feature = "tpm-verifier")]
 pub mod tpm;
