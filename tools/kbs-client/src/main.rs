@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use clap::{Args, Parser, Subcommand};
 use serde_json::json;
+use sha2::{Digest, Sha384};
 use std::path::PathBuf;
 use tracing::warn;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -351,8 +352,9 @@ async fn main() -> Result<()> {
                     )
                     .await?;
                     println!(
-                        "Set attestation policy success \n policy: {}",
-                        STANDARD.encode(policy_bytes)
+                        "Set attestation policy success \n policy: {}\n digest: sha384:{}",
+                        STANDARD.encode(&policy_bytes),
+                        hex::encode(Sha384::digest(&policy_bytes))
                     );
                 }
                 ConfigCommands::SetResourcePolicy {
