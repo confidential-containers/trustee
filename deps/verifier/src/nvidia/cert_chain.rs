@@ -178,8 +178,8 @@ fn get_first_fwid_from_dice_tcb_info(value: &[u8]) -> Result<Vec<u8>> {
         let (rest, field) = Any::from_der(fields)?;
         if field.header.class() == Class::ContextSpecific && field.header.tag() == Tag(6) {
             let (_, fwid) = Any::from_der(field.data)?;
-            let (digest, _hash_alg) = Oid::from_der(fwid.data)?;
-            let (_, digest) = OctetString::from_der(digest)?;
+            let (octet_string_der, _hash_alg) = Oid::from_der(fwid.data)?;
+            let (_, digest) = OctetString::from_der(octet_string_der)?;
             return Ok(digest.as_ref().to_vec());
         }
         fields = rest;
