@@ -70,7 +70,9 @@ spire_server() {
 }
 
 agent_spiffe_id() {
-	spire_server agent list | grep -m1 '^SPIFFE ID' | awk '{print $NF}'
+	local agents
+	agents="$(spire_server agent list)"
+	printf '%s\n' "${agents}" | grep -m1 '^SPIFFE ID' | awk '{print $NF}'
 }
 
 register_spire_entries() {
