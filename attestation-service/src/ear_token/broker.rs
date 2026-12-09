@@ -116,9 +116,8 @@ impl EarAttestationTokenBroker {
         let pem_data = std::fs::read(&signer.key_path)
             .map_err(|e| anyhow!("Read Token Signer private key failed: {:?}", e))?;
         let private_key = EcKey::private_key_from_pem(&pem_data)?;
-        if private_key.group().curve_name() != Some(Nid::X9_62_PRIME256V1) {
-            bail!("Only P-256 attestation token signing keys are supported");
-        }
+        // Refuse an unsupported curve at start.
+        signing_params(&private_key)?;
 
         let cert_chain = signer
             .cert_path
@@ -373,7 +372,8 @@ impl EarAttestationTokenBroker {
 
         debug!(ear =? ear, "Unsigned EAR Token");
 
-        let mut jwt_header = ear::new_jwt_header(&Algorithm::ES256)?;
+        let (algorithm, _, _) = signing_params(&self.private_key)?;
+        let mut jwt_header = ear::new_jwt_header(&algorithm)?;
         jwt_header.jwk = Some(self.pubkey_jwk()?);
 
         let pkey = PKey::from_ec_key(self.private_key.clone())?;
@@ -427,8 +427,10 @@ impl EarAttestationTokenBroker {
             })
             .transpose()?;
 
+        let (_, key_algorithm, curve) = signing_params(&self.private_key)?;
+
         let common = jwk::CommonParameters {
-            key_algorithm: Some(jwk::KeyAlgorithm::ES256),
+            key_algorithm: Some(key_algorithm),
             x509_url: self.cert_url.clone(),
             x509_chain: chain,
             ..Default::default()
@@ -442,12 +444,13 @@ impl EarAttestationTokenBroker {
         let mut y = BigNum::new()?;
         public_key.affine_coordinates_gfp(group, &mut x, &mut y, &mut ctx)?;
 
-        // RFC 7518 requires fixed-length coordinate octet strings (32 bytes for P-256).
+        // RFC 7518 requires fixed-length coordinate octet strings (32 bytes for P-256,
+        // 48 bytes for P-384).
         let field_size = group.degree().div_ceil(8);
 
         let algorithm = jwk::AlgorithmParameters::EllipticCurve(jwk::EllipticCurveKeyParameters {
             key_type: jwk::EllipticCurveKeyType::EC,
-            curve: jwk::EllipticCurve::P256,
+            curve,
             x: URL_SAFE_NO_PAD.encode(x.to_vec_padded(field_size as i32)?),
             y: URL_SAFE_NO_PAD.encode(y.to_vec_padded(field_size as i32)?),
         });
@@ -455,6 +458,26 @@ impl EarAttestationTokenBroker {
         let jwk = jwk::Jwk { common, algorithm };
 
         Ok(jwk)
+    }
+}
+
+/// The JWS algorithm, the JWK algorithm and the JWK curve that belong to a signing key.
+/// The token is ES256 for a P-256 key and ES384 for a P-384 key.
+fn signing_params(
+    key: &EcKey<Private>,
+) -> Result<(Algorithm, jwk::KeyAlgorithm, jwk::EllipticCurve)> {
+    match key.group().curve_name() {
+        Some(Nid::X9_62_PRIME256V1) => Ok((
+            Algorithm::ES256,
+            jwk::KeyAlgorithm::ES256,
+            jwk::EllipticCurve::P256,
+        )),
+        Some(Nid::SECP384R1) => Ok((
+            Algorithm::ES384,
+            jwk::KeyAlgorithm::ES384,
+            jwk::EllipticCurve::P384,
+        )),
+        _ => bail!("Only P-256 and P-384 attestation token signing keys are supported"),
     }
 }
 
@@ -630,6 +653,108 @@ mod tests {
 
         let ear = Ear::from_jwt(&token, jsonwebtoken::Algorithm::ES256, &public_key).unwrap();
         ear.validate().unwrap();
+    }
+
+    /// A P-384 signer gives an ES384 token whose header JWK names the same curve.
+    #[tokio::test]
+    async fn test_issue_ear_with_p384_signer() {
+        let group = EcGroup::from_curve_name(Nid::SECP384R1).unwrap();
+        let pkey = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut private_key_file = NamedTempFile::new().unwrap();
+        private_key_file
+            .write_all(&pkey.private_key_to_pem_pkcs8().unwrap())
+            .unwrap();
+
+        let config = EarTokenConfiguration {
+            signer: Some(TokenSignerConfig {
+                key_path: private_key_file.path().to_str().unwrap().to_string(),
+                cert_url: None,
+                cert_path: None,
+            }),
+            ..Default::default()
+        };
+        let storage = KeyValueStorageStructConfig::default()
+            .to_client_with_namespace(KeyValueStorageType::Memory, AS_POLICY_STORAGE_NAMESPACE)
+            .await
+            .unwrap();
+        storage
+            .set(
+                "ear_no_rv_policy_cpu.rego",
+                include_bytes!("../../tests/coco-as/policy/opa/ear_no_rv_policy_cpu.rego"),
+                SetParameters {
+                    overwrite: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let broker = EarAttestationTokenBroker::new(config, storage)
+            .await
+            .unwrap();
+        let token = broker
+            .issue(
+                vec![TeeClaims {
+                    tee: Tee::Sample,
+                    tee_class: "cpu".to_string(),
+                    claims: json!({"claim": "claim1"}),
+                    runtime_data_claims: json!({"runtime_data": "111"}),
+                    init_data_claims: json!({"initdata": "111"}),
+                }],
+                vec!["ear_no_rv_policy".into()],
+                None,
+            )
+            .await
+            .unwrap();
+
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES384);
+        let jwk = header.jwk.unwrap();
+        assert_eq!(jwk.common.key_algorithm, Some(jwk::KeyAlgorithm::ES384));
+        match &jwk.algorithm {
+            AlgorithmParameters::EllipticCurve(ec) => {
+                assert_eq!(ec.curve, EllipticCurve::P384);
+                assert_eq!(URL_SAFE_NO_PAD.decode(&ec.x).unwrap().len(), 48);
+                assert_eq!(URL_SAFE_NO_PAD.decode(&ec.y).unwrap().len(), 48);
+            }
+            other => panic!("unexpected key type: {other:?}"),
+        }
+
+        let public_key = DecodingKey::from_ec_pem(&pkey.public_key_to_pem().unwrap()).unwrap();
+        let ear = Ear::from_jwt(&token, jsonwebtoken::Algorithm::ES384, &public_key).unwrap();
+        ear.validate().unwrap();
+    }
+
+    /// A curve that is not P-256 or P-384 is refused when the broker starts.
+    #[tokio::test]
+    async fn test_unsupported_signer_curve_is_refused() {
+        let group = EcGroup::from_curve_name(Nid::SECP521R1).unwrap();
+        let pkey = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut private_key_file = NamedTempFile::new().unwrap();
+        private_key_file
+            .write_all(&pkey.private_key_to_pem_pkcs8().unwrap())
+            .unwrap();
+
+        let config = EarTokenConfiguration {
+            signer: Some(TokenSignerConfig {
+                key_path: private_key_file.path().to_str().unwrap().to_string(),
+                cert_url: None,
+                cert_path: None,
+            }),
+            ..Default::default()
+        };
+        let storage = KeyValueStorageStructConfig::default()
+            .to_client_with_namespace(KeyValueStorageType::Memory, AS_POLICY_STORAGE_NAMESPACE)
+            .await
+            .unwrap();
+
+        let err = EarAttestationTokenBroker::new(config, storage)
+            .await
+            .err()
+            .expect("a P-521 signer must be refused");
+        assert!(
+            err.to_string().contains("Only P-256 and P-384"),
+            "unexpected error: {err}"
+        );
     }
 
     #[tokio::test]

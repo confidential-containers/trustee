@@ -201,12 +201,13 @@ When `type` is set to `coco_as_builtin`, the following properties can be set.
 
 This section is **optional**. When omitted, an ephemeral EC P-256 key pair is generated and used.
 
-The EAR token is signed with ES256, so the key must be an **EC P-256** private key; any other key type or curve
-is refused at start (`Only P-256 attestation token signing keys are supported`).
+The EAR token is signed with ES256 when the key is **EC P-256** and with ES384 when it is **EC P-384**;
+any other key type or curve is refused at start
+(`Only P-256 and P-384 attestation token signing keys are supported`).
 
 | Property    | Type   | Description                                                   | Required |
 |-------------|--------|---------------------------------------------------------------|----------|
-| `key_path`  | String | EC P-256 private key file (PEM format) path.                  | Yes      |
+| `key_path`  | String | EC P-256 or P-384 private key file (PEM format) path.         | Yes      |
 | `cert_url`  | String | Certificate chain of the signing key (PEM format) URL.        | No       |
 | `cert_path` | String | Certificate chain of the signing key (PEM format) file path.  | No       |
 
@@ -216,6 +217,8 @@ Example key and self-signed certificate:
 openssl ecparam -name prime256v1 -genkey -noout -out token.key
 openssl req -x509 -new -key token.key -days 825 -subj "/CN=KBS attestation token signer" -out token-cert.pem
 ```
+
+Use `-name secp384r1` for a P-384 key. The broker signs with ES384 in that case.
 
 ##### RVPS Configuration
 
