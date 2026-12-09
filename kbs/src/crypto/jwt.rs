@@ -203,6 +203,7 @@ impl JwtVerifier {
 
                 let group = match ec.curve {
                     EllipticCurve::P256 => EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?,
+                    EllipticCurve::P384 => EcGroup::from_curve_name(Nid::SECP384R1)?,
                     _ => bail!("Unsupported elliptic curve"),
                 };
 
