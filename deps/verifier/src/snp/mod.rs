@@ -634,7 +634,7 @@ pub(crate) fn verify_report_tcb(
 /// Returns a JSON-formatted map of parsed claims.
 /// Note: Uses hex encoding for consistency with other verifiers (TDX, SGX, vTPM).
 pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParsedClaim {
-    let claims_map = json!({
+    let mut claims_map = json!({
         // policy fields
         "policy_abi_major": report.policy.abi_major(),
         "policy_abi_minor": report.policy.abi_minor(),
@@ -648,10 +648,6 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
         "reported_tcb_tee": report.reported_tcb.tee,
         "reported_tcb_snp": report.reported_tcb.snp,
         "reported_tcb_microcode": report.reported_tcb.microcode,
-        "launch_tcb_bootloader": report.launch_tcb.bootloader,
-        "launch_tcb_tee": report.launch_tcb.tee,
-        "launch_tcb_snp": report.launch_tcb.snp,
-        "launch_tcb_microcode": report.launch_tcb.microcode,
 
         // signing key info
         "signing_key": report.key_info.signing_key(),
@@ -669,6 +665,14 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
         // platform identity
         "chip_id": hex::encode(report.chip_id),
     });
+
+    // Only expose the launch TCB for report version 3 and later
+    if report.version >= 3 {
+        claims_map["launch_tcb_bootloader"] = json!(report.launch_tcb.bootloader);
+        claims_map["launch_tcb_tee"] = json!(report.launch_tcb.tee);
+        claims_map["launch_tcb_snp"] = json!(report.launch_tcb.snp);
+        claims_map["launch_tcb_microcode"] = json!(report.launch_tcb.microcode);
+    }
 
     claims_map as TeeEvidenceParsedClaim
 }
@@ -1136,13 +1140,14 @@ mod tests {
     fn test_launch_tcb_and_key_info_in_parsed_claims() {
         use sev::firmware::host::TcbVersion;
 
-        // VCEK-signed report: launch TCB equals reported TCB
+        // VCEK-signed version 2 report: no launch TCB claims
         let report = AttestationReport::from_bytes(VCEK_REPORT).unwrap();
+        assert_eq!(report.version, 2);
         let claims = parse_tee_evidence(&report);
-        assert_eq!(claims["launch_tcb_bootloader"], 3);
-        assert_eq!(claims["launch_tcb_tee"], 0);
-        assert_eq!(claims["launch_tcb_snp"], 8);
-        assert_eq!(claims["launch_tcb_microcode"], 115);
+        assert!(claims.get("launch_tcb_bootloader").is_none());
+        assert!(claims.get("launch_tcb_tee").is_none());
+        assert!(claims.get("launch_tcb_snp").is_none());
+        assert!(claims.get("launch_tcb_microcode").is_none());
         assert_eq!(claims["signing_key"], 0);
         assert_eq!(claims["author_key_en"], false);
 
@@ -1156,7 +1161,7 @@ mod tests {
 
         // Launch TCB of a real guest (SNP firmware 1.58.2), with the reported TCB
         // raised afterwards as by a live firmware update: the launch values stay.
-        let mut report = AttestationReport::from_bytes(VCEK_REPORT).unwrap();
+        let mut report = AttestationReport::from_bytes(VLEK_REPORT).unwrap();
         report.launch_tcb = TcbVersion {
             fmc: None,
             bootloader: 12,
