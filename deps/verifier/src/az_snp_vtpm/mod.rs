@@ -6,7 +6,7 @@
 pub(crate) mod compat;
 
 use self::compat::Evidence;
-use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use super::{DataBindingStatus, TeeEvidence, TeeEvidenceParsedClaim, VerificationResult, Verifier};
 use crate::snp::{
     CERT_CHAINS, HW_ID_OID, LOADER_SPL_OID, SNP_SPL_OID, TEE_SPL_OID, UCODE_SPL_OID,
     get_common_name, get_oid_int, get_oid_octets, get_processor_generation,
@@ -242,7 +242,7 @@ impl Verifier for AzSnpVtpm {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let ReportData::Value(expected_report_data) = expected_report_data else {
             bail!("unexpected empty report data");
         };
@@ -300,7 +300,15 @@ impl Verifier for AzSnpVtpm {
         let ccel = verify_eventlog(evidence.cc_eventlog(), tpm_quote)?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
-        Ok(vec![(claim, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims: claim,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Bound,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: DataBindingStatus::Bound,
+        }])
     }
 }
 
@@ -519,7 +527,15 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
+        assert!(matches!(
+            claims[0].init_data_binding,
+            DataBindingStatus::NotProvided
+        ));
+        assert!(matches!(
+            claims[0].report_data_binding,
+            DataBindingStatus::Bound
+        ));
+        let claims_values = claims[0].claims.clone();
         assert!(claims_values["report_data"] == "6368616c6c656e6765");
         assert!(
             claims_values["tpm"]["pcr00"]
@@ -542,7 +558,15 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
+        assert!(matches!(
+            claims[0].init_data_binding,
+            DataBindingStatus::NotProvided
+        ));
+        assert!(matches!(
+            claims[0].report_data_binding,
+            DataBindingStatus::Bound
+        ));
+        let claims_values = claims[0].claims.clone();
         assert!(claims_values["report_data"] == report_data_hex);
         assert!(claims_values["tpm"]["pcr00"] == EVIDENCE_V2_PCR0);
     }
@@ -581,7 +605,15 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
+        assert!(matches!(
+            claims[0].init_data_binding,
+            DataBindingStatus::NotProvided
+        ));
+        assert!(matches!(
+            claims[0].report_data_binding,
+            DataBindingStatus::Bound
+        ));
+        let claims_values = claims[0].claims.clone();
         assert!(
             claims_values["tpm"]["pcr00"]
                 == "afd689d0bb1c5f36f023fbaf574135f555a28a10c1f6b938d2a25e70c7783338"

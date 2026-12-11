@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_with::{base64::Base64, serde_as};
 use tracing::{debug, info};
 
-use crate::{InitDataHash, ReportData, TeeEvidenceParsedClaim};
+use crate::{DataBindingStatus, InitDataHash, ReportData, VerificationResult};
 
 /// TEE class identifier for NVIDIA DPU DICE attestation.
 pub const TEE_CLASS_NVIDIA_DPU: &str = "nvidia-dpu";
@@ -100,7 +100,7 @@ impl crate::Verifier for NvidiaDpuVerifier {
         evidence: crate::TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, String)>> {
+    ) -> Result<Vec<VerificationResult>> {
         info!("Initializing NVIDIA DPU DICE verifier");
         debug!("NVIDIA DPU verifier: evaluating DICE evidence");
 
@@ -156,6 +156,17 @@ impl crate::Verifier for NvidiaDpuVerifier {
         }
 
         info!("NVIDIA DPU verifier: evidence verified successfully");
-        Ok(vec![(claims, TEE_CLASS_NVIDIA_DPU.to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            tee_class: TEE_CLASS_NVIDIA_DPU.to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        }])
     }
 }

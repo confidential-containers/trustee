@@ -11,6 +11,7 @@ use kbs_types::Tee;
 use serde::Serialize;
 use serde_json::Value;
 use serde_variant::to_variant_name;
+use verifier::{DataBindingStatus, VerificationResult};
 
 /// EAR draft-04 verifier-authority claims (`ear_verifier_claims`).
 ///
@@ -81,28 +82,32 @@ pub struct TransformedClaims {
 impl TransformedClaims {
     /// Split verifier output into attester raw strings and verifier-parsed JSON.
     ///
-    /// 1. If `input_claims` contains `init_data` (hash validated by the
-    ///    verifier), keep the raw string and the parsed `init_data_claims`.
-    /// 2. Same for `report_data` / `runtime_data_claims` (optional
-    ///    `additional-evidence` stripped when `verbose` is false).
+    /// 1. Keep raw `init_data` / `report_data` strings when present, independently
+    ///    of the binding status reported by the verifier.
+    /// 2. Keep non-null parsed claims only when their corresponding binding status
+    ///    is `Bound`, regardless of whether the raw claims are present. Strip
+    ///    `additional-evidence` from runtime claims when `verbose` is false.
     /// 3. Remaining claims stay under the TEE name in policy input, and under
     ///    `claims` (with `tee` set) on the issued EAR token.
     ///
-    /// The verifier yields `Value::Null` for the parsed claims when only a
-    /// digest (or raw bytes) was supplied and there was no plaintext to bind.
-    /// Those are dropped here so that consumers see an absent key rather than
-    /// an explicit `null`.
+    /// AS supplies `Value::Null` for parsed claims when only a digest (or raw
+    /// bytes) was supplied and there was no plaintext to parse. Those are dropped
+    /// so that consumers see an absent key rather than an explicit `null`.
     pub fn new(
-        mut input_claims: Value,
+        verification_result: VerificationResult,
         init_data_claims: Value,
         mut runtime_data_claims: Value,
         tee: Tee,
         verbose: bool,
     ) -> Result<Self> {
+        let VerificationResult {
+            claims: mut input_claims,
+            init_data_binding,
+            report_data_binding,
+            ..
+        } = verification_result;
         let mut init_data = None;
         let mut report_data = None;
-        let mut parsed_init_data = None;
-        let mut parsed_runtime_data = None;
 
         if let Some(claims_map) = input_claims.as_object_mut() {
             if let Some(value) = claims_map.remove("init_data") {
@@ -112,7 +117,6 @@ impl TransformedClaims {
                         .context("init_data claim must be a string")?
                         .to_string(),
                 );
-                parsed_init_data = (!init_data_claims.is_null()).then_some(init_data_claims);
             }
 
             if let Some(value) = claims_map.remove("report_data") {
@@ -122,21 +126,25 @@ impl TransformedClaims {
                         .context("report_data claim must be a string")?
                         .to_string(),
                 );
-
-                // When attesting environments with lots of devices, the additional
-                // evidence can create a token that is very large. This can overwhelm
-                // the header size limitation of some http servers (including the KBS).
-                // If verbose is false, don't include the additional evidence.
-                if !verbose {
-                    runtime_data_claims
-                        .as_object_mut()
-                        .and_then(|map| map.remove("additional-evidence"));
-                }
-
-                parsed_runtime_data =
-                    (!runtime_data_claims.is_null()).then_some(runtime_data_claims);
             }
         }
+
+        // When attesting environments with lots of devices, the additional
+        // evidence can create a token that is very large. This can overwhelm
+        // the header size limitation of some http servers (including the KBS).
+        // If verbose is false, don't include the additional evidence.
+        if !verbose {
+            runtime_data_claims
+                .as_object_mut()
+                .and_then(|map| map.remove("additional-evidence"));
+        }
+
+        let parsed_init_data = (matches!(init_data_binding, DataBindingStatus::Bound)
+            && !init_data_claims.is_null())
+        .then_some(init_data_claims);
+        let parsed_runtime_data = (matches!(report_data_binding, DataBindingStatus::Bound)
+            && !runtime_data_claims.is_null())
+        .then_some(runtime_data_claims);
 
         Ok(Self {
             init_data,
@@ -209,6 +217,7 @@ fn to_raw_map<T: Serialize>(value: &T) -> Result<BTreeMap<String, RawValue>> {
 #[cfg(test)]
 mod tests {
     use assert_json_diff::assert_json_eq;
+    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -253,9 +262,19 @@ mod tests {
 
         let init_data_claims = Value::String("".to_string());
         let runtime_data_claims = Value::String("".to_string());
-        let transformed =
-            TransformedClaims::new(json, init_data_claims, runtime_data_claims, Tee::Tdx, true)
-                .expect("transform failed");
+        let transformed = TransformedClaims::new(
+            VerificationResult {
+                claims: json,
+                tee_class: "cpu".to_string(),
+                init_data_binding: DataBindingStatus::Bound,
+                report_data_binding: DataBindingStatus::Bound,
+            },
+            init_data_claims,
+            runtime_data_claims,
+            Tee::Tdx,
+            true,
+        )
+        .expect("transform failed");
 
         let expected_policy_input = json!({
             "tdx": {
@@ -332,17 +351,28 @@ mod tests {
     }
 
     #[test]
-    fn test_unbound_plaintext_is_omitted() {
-        // A digest-only init-data and raw report-data leave the verifier with
-        // nothing to parse, so both parsed claims arrive as `Value::Null`.
+    fn test_bound_digest_only_claims_are_omitted() {
+        // Digest-only init-data and raw report-data can be bound without
+        // plaintext to parse, so both parsed claims arrive as `Value::Null`.
         let json = json!({
             "report_data": "7c71fe2c86eff65a7cf8dbc22b3275689fd0464a267baced1bf94fc1324656ae",
             "init_data": "0000000000000000000000000000000000000000000000000000000000000000",
             "svn": "1"
         });
 
-        let transformed =
-            TransformedClaims::new(json, Value::Null, Value::Null, Tee::Sample, true).unwrap();
+        let transformed = TransformedClaims::new(
+            VerificationResult {
+                claims: json,
+                tee_class: "cpu".to_string(),
+                init_data_binding: DataBindingStatus::Bound,
+                report_data_binding: DataBindingStatus::Bound,
+            },
+            Value::Null,
+            Value::Null,
+            Tee::Sample,
+            true,
+        )
+        .unwrap();
 
         let policy_input: Value =
             serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
@@ -370,5 +400,124 @@ mod tests {
         );
         assert!(attester.contains_key("claims"));
         assert!(!attester.contains_key("sample"));
+    }
+
+    #[rstest]
+    fn test_parsed_claims_follow_binding_status(
+        #[values(
+            DataBindingStatus::Bound,
+            DataBindingStatus::Unsupported,
+            DataBindingStatus::NotProvided
+        )]
+        init_data_binding: DataBindingStatus,
+        #[values(
+            DataBindingStatus::Bound,
+            DataBindingStatus::Unsupported,
+            DataBindingStatus::NotProvided
+        )]
+        report_data_binding: DataBindingStatus,
+        #[values(false, true)] include_raw_claims: bool,
+        #[values(false, true)] include_init_plaintext: bool,
+        #[values(false, true)] include_runtime_plaintext: bool,
+    ) {
+        let init_data_claims = if include_init_plaintext {
+            json!({"init": "value"})
+        } else {
+            Value::Null
+        };
+        let runtime_data_claims = if include_runtime_plaintext {
+            json!({"runtime": "value"})
+        } else {
+            Value::Null
+        };
+        let expected_init = (matches!(init_data_binding, DataBindingStatus::Bound)
+            && include_init_plaintext)
+            .then_some(init_data_claims.clone());
+        let expected_runtime = (matches!(report_data_binding, DataBindingStatus::Bound)
+            && include_runtime_plaintext)
+            .then_some(runtime_data_claims.clone());
+        let claims = if include_raw_claims {
+            json!({"svn": "1", "init_data": "raw-init", "report_data": "raw-report"})
+        } else {
+            json!({"svn": "1"})
+        };
+        let transformed = TransformedClaims::new(
+            VerificationResult {
+                claims,
+                tee_class: "cpu".to_string(),
+                init_data_binding,
+                report_data_binding,
+            },
+            init_data_claims,
+            runtime_data_claims,
+            Tee::Sample,
+            true,
+        )
+        .unwrap();
+
+        let expected_verifier = VerifierClaims {
+            init_data: expected_init.clone(),
+            runtime_data: expected_runtime.clone(),
+        };
+        assert_eq!(transformed.verifier_claims(), expected_verifier);
+        let wire_claims = transformed.verifier_claims().into_raw_map().unwrap();
+        assert_eq!(
+            wire_claims.contains_key("init_data"),
+            expected_init.is_some()
+        );
+        assert_eq!(
+            wire_claims.contains_key("runtime_data"),
+            expected_runtime.is_some()
+        );
+
+        let policy: Value =
+            serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
+        assert_eq!(policy.get("init_data_claims"), expected_init.as_ref());
+        assert_eq!(policy.get("runtime_data_claims"), expected_runtime.as_ref());
+        assert_eq!(policy["sample"], json!({"svn": "1"}));
+        let attester = serde_json::to_value(transformed.attester_claims().unwrap()).unwrap();
+        assert_eq!(attester["tee"], "sample");
+        assert_eq!(attester["claims"], json!({"svn": "1"}));
+        for (key, raw) in [("init_data", "raw-init"), ("report_data", "raw-report")] {
+            let expected_raw = include_raw_claims.then(|| Value::String(raw.into()));
+            assert_eq!(policy.get(key), expected_raw.as_ref());
+            assert_eq!(attester.get(key), expected_raw.as_ref());
+        }
+    }
+
+    #[rstest]
+    #[case::compact(false)]
+    #[case::verbose(true)]
+    fn test_bound_runtime_claims_respect_verbose_without_raw_claims(#[case] verbose: bool) {
+        let mut expected_runtime = json!({
+            "key": "value",
+            "additional-evidence": [{"evidence": "device"}],
+        });
+        let transformed = TransformedClaims::new(
+            VerificationResult {
+                claims: json!({"svn": "1"}),
+                tee_class: "cpu".to_string(),
+                init_data_binding: DataBindingStatus::Bound,
+                report_data_binding: DataBindingStatus::Bound,
+            },
+            json!({}),
+            expected_runtime.clone(),
+            Tee::Sample,
+            verbose,
+        )
+        .unwrap();
+        if !verbose {
+            expected_runtime
+                .as_object_mut()
+                .unwrap()
+                .remove("additional-evidence");
+        }
+        let verifier = transformed.verifier_claims();
+        assert_eq!(verifier.init_data, Some(json!({})));
+        assert_eq!(verifier.runtime_data, Some(expected_runtime.clone()));
+        let policy: Value =
+            serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
+        assert_eq!(policy["init_data_claims"], json!({}));
+        assert_eq!(policy["runtime_data_claims"], expected_runtime);
     }
 }

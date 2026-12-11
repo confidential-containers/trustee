@@ -229,7 +229,7 @@ impl Verifier for TpmVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let guest_ev = serde_json::from_value::<Evidence>(evidence)
             .context("Failed to deserialize TPM Evidence")?;
 
@@ -261,7 +261,18 @@ impl Verifier for TpmVerifier {
         let mut claims = parse_tee_evidence(&quote, &ak_public);
         extend_claim(&mut claims, &quote)?;
 
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Bound,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        }])
     }
 }
 

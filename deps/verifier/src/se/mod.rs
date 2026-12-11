@@ -10,7 +10,9 @@ use serde::Deserialize;
 use tokio::sync::{OnceCell, SetError};
 use tracing::{instrument, warn};
 
-use crate::{InitDataHash, ReportData, TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use crate::{
+    DataBindingStatus, InitDataHash, ReportData, TeeEvidence, VerificationResult, Verifier,
+};
 
 pub mod ibmse;
 
@@ -79,7 +81,7 @@ impl Verifier for SeVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let se_verifier = VERIFIER
             .get_or_try_init(|| async { SeVerifierImpl::new(None) })
             .await?;
@@ -89,7 +91,18 @@ impl Verifier for SeVerifier {
             );
         }
         let claims = se_verifier.evaluate(evidence, expected_report_data).await?;
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        }])
     }
 
     async fn generate_supplemental_challenge(&self, tee_parameters: String) -> Result<String> {
