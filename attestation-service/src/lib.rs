@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use thiserror::Error;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use verifier::{InitDataHash, ReportData, TeeEvidenceParsedClaim};
 
 use crate::ear_token::EarAttestationTokenBroker;
@@ -249,6 +249,11 @@ impl AttestationService {
                 .await
                 .map_err(|e| anyhow!("Verifier evaluate failed: {e:?}"))?;
 
+            // A verifier that cannot bind init-data to the evidence did not
+            // verify it, so its claims must not appear in the token.
+            let init_data_claims =
+                bound_init_data_claims(verifier.binds_init_data(), init_data_claims);
+
             for (claims_from_tee_evidence, tee_class) in claims {
                 info!(
                     tee =? verification_request.tee,
@@ -359,6 +364,20 @@ fn parse_runtime_data(
 
 /// Get the expected init data and potential claims due to the given input
 /// and the hash algorithm
+/// Init-data claims for the token: the parsed claims when the verifier bound
+/// the init-data to the hardware evidence, none otherwise.
+fn bound_init_data_claims(bound: bool, claims: Value) -> Value {
+    if bound {
+        return claims;
+    }
+    if !claims.is_null() {
+        warn!(
+            "This TEE does not bind init-data to its evidence;              leaving the init-data claims out of the token."
+        );
+    }
+    Value::Null
+}
+
 fn parse_init_data(data: Option<InitDataInput>) -> Result<(Option<Vec<u8>>, Value)> {
     match data {
         Some(value) => match value {
@@ -421,7 +440,20 @@ mod tests {
     use rstest::rstest;
     use serde_json::{Value, json};
 
-    use crate::{HashAlgorithm, RuntimeData};
+    use crate::{HashAlgorithm, RuntimeData, bound_init_data_claims};
+
+    #[rstest]
+    #[case(true, json!({"aa.toml": {"k": "v"}}), json!({"aa.toml": {"k": "v"}}))]
+    #[case(true, Value::Null, Value::Null)]
+    #[case(false, json!({"aa.toml": {"k": "v"}}), Value::Null)]
+    #[case(false, Value::Null, Value::Null)]
+    fn init_data_claims_only_when_bound(
+        #[case] bound: bool,
+        #[case] claims: Value,
+        #[case] expected: Value,
+    ) {
+        assert_json_eq!(bound_init_data_claims(bound, claims), expected);
+    }
 
     #[rstest]
     #[case(Some(RuntimeData::Raw(b"aaaaa".to_vec())), Some(b"aaaaa".to_vec()), HashAlgorithm::Sha384, Value::Null)]
