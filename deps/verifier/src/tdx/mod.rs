@@ -3,6 +3,7 @@ use eventlog::CcEventLog;
 use anyhow::anyhow;
 use tracing::{debug, error, info, instrument, warn};
 
+use crate::init_data_event::check_init_data_event;
 use crate::tdx::claims::generate_parsed_claim;
 
 use super::*;
@@ -147,8 +148,6 @@ async fn verify_evidence(
 /// Index of RTMR3 in the CC eventlog, where AA records runtime events.
 const RTMR3_INDEX: u32 = 4;
 
-const COCO_EVENT_DOMAIN: &str = "github.com/confidential-containers";
-
 mod verified_ccel {
     use anyhow::Result;
     use eventlog::{CcEventLog, EventlogEntry, ReferenceMeasurement, ccel::tcg_enum::TcgAlgorithm};
@@ -218,53 +217,12 @@ fn verify_init_data(
 
     debug!("MRCONFIGID is not set, check the InitData event in RTMR3.");
     let ccel = ccel.context("MRCONFIGID is not set and no eventlog binds the initdata")?;
-    check_init_data_event(ccel, RTMR3_INDEX, expected)?;
-    info!("InitData event check succeeded.");
-    Ok(())
-}
-
-/// Require exactly one CoCo `InitData` event in the given register, whose digest matches
-/// `expected`.
-fn check_init_data_event(ccel: &VerifiedCcEventLog, index: u32, expected: &[u8]) -> Result<()> {
-    let matching: Vec<_> = ccel
+    let in_rtmr3 = ccel
         .entries()
         .iter()
-        .filter_map(|entry| {
-            if entry.index != index {
-                return None;
-            }
-            let data = entry.details.data.as_ref()?;
-            (data["domain"] == COCO_EVENT_DOMAIN && data["operation"] == "InitData")
-                .then_some((entry, data))
-        })
-        .collect();
-    let [(entry, event)] = matching.as_slice() else {
-        bail!(
-            "expected exactly one InitData event in the eventlog, found {}",
-            matching.len()
-        );
-    };
-    // The replay only covers the entry's digest, so the text read below must hash to it.
-    if !entry.digest_matches_event {
-        bail!("InitData event data does not match its digest");
-    }
-
-    let digest = event["content"]["digest"]
-        .as_str()
-        .context("InitData event has no digest")?;
-    let (alg, value) = digest
-        .split_once(':')
-        .context("InitData digest has no algorithm")?;
-    let alg_fits = match expected.len() {
-        32 => matches!(alg, "sha256" | "sm3"),
-        48 => alg == "sha384",
-        64 => alg == "sha512",
-        _ => false,
-    };
-    if !alg_fits || value != hex::encode(expected) {
-        bail!("InitData event digest {digest} does not match the initdata");
-    }
-
+        .filter(|entry| entry.index == RTMR3_INDEX);
+    check_init_data_event(in_rtmr3, expected)?;
+    info!("InitData event check succeeded.");
     Ok(())
 }
 
@@ -297,6 +255,7 @@ mod tests {
 
     mod init_data {
         use super::super::*;
+        use crate::init_data_event::COCO_EVENT_DOMAIN;
         use sha2::{Digest, Sha384};
 
         const INITDATA: [u8; 48] = [7; 48];
