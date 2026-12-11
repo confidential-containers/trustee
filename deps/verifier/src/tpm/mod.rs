@@ -17,6 +17,7 @@ use tss_esapi::structures::Signature;
 use tss_esapi::traits::UnMarshall;
 
 use super::*;
+use crate::vtpm_eventlog::verify_eventlog;
 
 const INITDATA_PCR: usize = 8;
 const TPM_REPORT_DATA_SIZE: usize = 32;
@@ -29,6 +30,8 @@ const PCR_COUNT: usize = 24;
 pub struct Evidence {
     pub ak_public: String,
     pub tpm_quote: Quote,
+    /// Base64-encoded runtime eventlog (AAEL). Attesters that predate it send none.
+    pub cc_eventlog: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -257,9 +260,14 @@ impl Verifier for TpmVerifier {
         // 5. Verify init data hash
         verify_init_data(expected_init_data_hash, &quote)?;
 
-        // 6. Parse claims
+        // 6. Replay the eventlog, if any, against the PCRs verified above
+        let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
+        let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
+
+        // 7. Parse claims
         let mut claims = parse_tee_evidence(&quote, &ak_public);
         extend_claim(&mut claims, &quote)?;
+        crate::extend_eventlog_claim(&mut claims, ccel)?;
 
         Ok(vec![(claims, "cpu".to_string())])
     }
@@ -367,6 +375,57 @@ mod tests {
             let digest = vec![0xaa; len];
             verify_init_data(&InitDataHash::Value(&digest), &quote).unwrap_err();
         }
+    }
+
+    // Evidence from a GCP vTPM after AA recorded two events in PCR 23.
+    const TPM_EVIDENCE_EVENTLOG: &str = include_str!("../../test_data/tpm_evidence_eventlog.json");
+    const EVENTLOG_REPORT_DATA: &[u8] = b"hello";
+
+    async fn evaluate(
+        evidence: TeeEvidence,
+        report_data: &ReportData<'_>,
+    ) -> Result<TeeEvidenceParsedClaim> {
+        let mut claims = TpmVerifier::default()
+            .evaluate(evidence, report_data, &InitDataHash::NotProvided)
+            .await?;
+        Ok(claims.remove(0).0)
+    }
+
+    #[tokio::test]
+    async fn test_replays_the_eventlog_into_claims() {
+        let evidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
+        let claims = evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA))
+            .await
+            .unwrap();
+
+        let events = claims["uefi_event_logs"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["index"] == 23));
+    }
+
+    #[tokio::test]
+    async fn test_rejects_an_eventlog_that_does_not_replay() {
+        let mut evidence: TeeEvidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
+        let mut log = general_purpose::STANDARD
+            .decode(evidence["cc_eventlog"].as_str().unwrap())
+            .unwrap();
+        // The log ends with the last entry's 32-byte digest, 4-byte data size and 15 bytes of
+        // data, then the 8-byte end marker, so this byte is inside that digest.
+        let digest_byte = log.len() - 50;
+        log[digest_byte] ^= 1;
+        evidence["cc_eventlog"] = general_purpose::STANDARD.encode(log).into();
+
+        evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA))
+            .await
+            .unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn test_evidence_without_an_eventlog_has_no_eventlog_claim() {
+        let evidence = serde_json::from_slice(TPM_EVIDENCE).unwrap();
+        let claims = evaluate(evidence, &ReportData::NotProvided).await.unwrap();
+
+        assert!(claims.get("uefi_event_logs").is_none());
     }
 
     #[test]
