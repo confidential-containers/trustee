@@ -529,8 +529,10 @@ When true, render the Helm hook Job + RBAC that creates the release-scoped Secre
 {{/*
 Trustee component container image reference. Call with a dict:
   (dict "image" .Values.kbs.image "context" $ "name" "kbs")
-An empty `tag` defaults to the chart appVersion with a leading `v`, matching the
-tags of the published Trustee release images.
+- `digest` set, `tag` empty: `repository@digest`
+- `digest` and `tag` set:    `repository:tag@digest` (the digest is what gets pulled)
+- `digest` empty:            `repository:tag`, where an empty `tag` defaults to the chart
+                             appVersion with a leading `v`, matching the published release images.
 `tag` must be a string: an unquoted number in a values file is parsed as a float
 (`20260112` -> `2.0260112e+07`, `1.10` -> `1.1`), so it is rejected instead of rendered wrong.
 */}}
@@ -539,7 +541,19 @@ tags of the published Trustee release images.
 {{- if not (kindIs "string" $tag) -}}
 {{- fail (printf "%s.image.tag must be a string, got %v: quote it (tag: \"...\") or use --set-string" .name $tag) -}}
 {{- end -}}
+{{- $digest := .image.digest | default "" | toString -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
+{{- fail (printf "%s.image.digest must look like sha256:<64 lowercase hex chars>, got %q" .name $digest) -}}
+{{- end -}}
+{{- if $tag -}}
+{{- printf "%s:%s@%s" .image.repository $tag $digest -}}
+{{- else -}}
+{{- printf "%s@%s" .image.repository $digest -}}
+{{- end -}}
+{{- else -}}
 {{- printf "%s:%s" .image.repository ($tag | default (printf "v%s" .context.Chart.AppVersion)) -}}
+{{- end -}}
 {{- end }}
 
 {{/*
