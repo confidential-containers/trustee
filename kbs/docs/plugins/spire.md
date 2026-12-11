@@ -89,3 +89,12 @@ There is not need for the plugin to contact the workload API separately.
 
 Once the plugin is configured, request an `x509-svid` resource from the SPIRE plugin.
 This is identified by a resource URI such as `kbs+spire:///x509-svid`.
+
+The plugin also supports JWT-SVIDs, via `kbs+spire:///jwt-svid?audience=<audience>`.
+Exactly one `audience` must be given. The response is a JSON array, since SPIRE may
+return more than one JWT-SVID if multiple registration entries match the derived
+selector. Entries may have a hint field to distinguish them. 
+
+Trust bundles are available for both SVID types: `kbs+spire:///x509-bundles` returns
+DER-encoded X.509 trust bundles, and `kbs+spire:///jwt-bundles` returns JWKS documents,
+both keyed by trust domain.
