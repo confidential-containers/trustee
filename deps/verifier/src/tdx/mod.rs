@@ -134,11 +134,13 @@ async fn verify_evidence(
         .map(|ccel| VerifiedCcEventLog::verify(ccel, rtmrs))
         .transpose()?;
 
-    verify_init_data(quote.mr_config_id(), ccel.as_ref(), expected_init_data_hash)?;
+    let event_init_data =
+        verify_init_data(quote.mr_config_id(), ccel.as_ref(), expected_init_data_hash)?;
 
     // Return Evidence parsed claim
     let ccel = ccel.map(VerifiedCcEventLog::into_inner);
-    let mut claim = generate_parsed_claim(&quote, ccel, &platform_info)?;
+    let mut claim =
+        generate_parsed_claim(&quote, ccel, event_init_data.as_deref(), &platform_info)?;
     extend_using_custom_claims(&mut claim, custom_claims)?;
 
     Ok(claim)
@@ -192,13 +194,17 @@ use verified_ccel::VerifiedCcEventLog;
 /// A non-zero MRCONFIGID must match the initdata digest. An all-zero MRCONFIGID means the host
 /// could not set it (e.g. on some CSPs), so the initdata must be bound by exactly one `InitData`
 /// event in RTMR3 instead.
+///
+/// Returns the initdata digest when an `InitData` event bound it, zero-padded or truncated to
+/// 48 bytes, the size of MRCONFIGID. Returns `None` when MRCONFIGID bound it or there was no
+/// initdata to check.
 fn verify_init_data(
     mr_config_id: &[u8],
     ccel: Option<&VerifiedCcEventLog>,
     expected_init_data_hash: &InitDataHash,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     let InitDataHash::Value(expected) = expected_init_data_hash else {
-        return Ok(());
+        return Ok(None);
     };
 
     if mr_config_id.iter().any(|b| *b != 0) {
@@ -213,14 +219,15 @@ fn verify_init_data(
             bail!("MRCONFIGID is different from that in TDX Quote");
         }
         info!("MRCONFIGID check succeeded.");
-        return Ok(());
+        return Ok(None);
     }
 
     debug!("MRCONFIGID is not set, check the InitData event in RTMR3.");
     let ccel = ccel.context("MRCONFIGID is not set and no eventlog binds the initdata")?;
     check_init_data_event(ccel, RTMR3_INDEX, expected)?;
     info!("InitData event check succeeded.");
-    Ok(())
+    let digest = regularize_data(expected, 48, "InitData digest", "TDX");
+    Ok(Some(digest))
 }
 
 /// Require exactly one CoCo `InitData` event in the given register, whose digest matches
@@ -286,7 +293,7 @@ mod tests {
         let platform_info =
             parse_platform_info(quote.cert_data().qe_certification_data.certificates).unwrap();
 
-        let parsed_claim = generate_parsed_claim(&quote, Some(ccel), &platform_info);
+        let parsed_claim = generate_parsed_claim(&quote, Some(ccel), None, &platform_info);
         assert!(parsed_claim.is_ok());
 
         let _ = fs::write(
@@ -341,7 +348,11 @@ mod tests {
             (CcEventLog::try_from(log).unwrap(), rtmr3)
         }
 
-        fn verify(mr_config_id: &[u8], ccel: Option<&CcEventLog>, rtmr3: &[u8]) -> Result<()> {
+        fn verify(
+            mr_config_id: &[u8],
+            ccel: Option<&CcEventLog>,
+            rtmr3: &[u8],
+        ) -> Result<Option<Vec<u8>>> {
             let ccel = ccel
                 .cloned()
                 .map(|ccel| VerifiedCcEventLog::verify(ccel, [&ZERO, &ZERO, &ZERO, rtmr3]))
@@ -353,7 +364,8 @@ mod tests {
         fn accepts_one_matching_event_when_mrconfigid_is_unset() {
             let pull = r#"github.com/confidential-containers PullImage {"image":"busybox"}"#;
             let (ccel, rtmr3) = eventlog(&[init_data_event(&INITDATA), pull.into()]);
-            verify(&ZERO, Some(&ccel), &rtmr3).unwrap();
+            let bound = verify(&ZERO, Some(&ccel), &rtmr3).unwrap();
+            assert_eq!(bound.as_deref(), Some(&INITDATA[..]));
         }
 
         #[test]
@@ -406,7 +418,7 @@ mod tests {
         fn a_set_mrconfigid_never_falls_back_to_the_event() {
             let (ccel, rtmr3) = eventlog(&[init_data_event(&INITDATA)]);
             assert!(verify(&[9; 48], Some(&ccel), &rtmr3).is_err());
-            verify(&INITDATA, Some(&ccel), &rtmr3).unwrap();
+            assert_eq!(verify(&INITDATA, Some(&ccel), &rtmr3).unwrap(), None);
         }
     }
 }
