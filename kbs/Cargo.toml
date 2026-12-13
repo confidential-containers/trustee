@@ -36,6 +36,9 @@ intel-trust-authority-as = ["as", "az-cvm-vtpm"]
 # Support external gRPC plugins
 external-plugin = ["tonic", "tonic-prost", "prost", "backon", "rustls"]
 
+# Forward attested requests to configured HTTP upstreams
+proxy-plugin = []
+
 # Use aliyun KMS as KBS backend
 aliyun = ["dep:kms", "kms/aliyun"]
 

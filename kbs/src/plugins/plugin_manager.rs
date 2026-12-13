@@ -14,6 +14,9 @@ use super::{RepositoryConfig, ResourceStorage, sample};
 
 use super::{Provisioner, ProvisionerConfig};
 
+#[cfg(feature = "proxy-plugin")]
+use super::{Proxy, ProxyConfig};
+
 #[cfg(feature = "nebula-ca-plugin")]
 use super::{NebulaCaPlugin, NebulaCaPluginConfig};
 
@@ -104,6 +107,10 @@ pub enum PluginsConfig {
     #[serde(alias = "external")]
     ExternalPlugin(ExternalPluginConfig),
 
+    #[cfg(feature = "proxy-plugin")]
+    #[serde(alias = "proxy")]
+    Proxy(ProxyConfig),
+
     #[serde(alias = "provisioner")]
     Provisioner(ProvisionerConfig),
 
@@ -123,6 +130,8 @@ impl Display for PluginsConfig {
             PluginsConfig::Pkcs11(_) => f.write_str("pkcs11"),
             #[cfg(feature = "external-plugin")]
             PluginsConfig::ExternalPlugin(_) => f.write_str("external"),
+            #[cfg(feature = "proxy-plugin")]
+            PluginsConfig::Proxy(_) => f.write_str("proxy"),
             PluginsConfig::Provisioner(_) => f.write_str("provisioner"),
             #[cfg(feature = "spire-plugin")]
             PluginsConfig::SpirePlugin(_) => f.write_str("spire"),
@@ -166,6 +175,10 @@ impl PluginsConfig {
                     .await
                     .context("Initialize 'external' plugin failed")?;
                 Arc::new(external_plugin) as _
+            }
+            #[cfg(feature = "proxy-plugin")]
+            PluginsConfig::Proxy(cfg) => {
+                Arc::new(Proxy::try_from(cfg).context("Initialize proxy plugin failed")?) as _
             }
             PluginsConfig::Provisioner(cfg) => {
                 let prov = Provisioner::new(cfg, storage_provider)
