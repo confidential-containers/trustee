@@ -28,6 +28,13 @@ RESOURCE_PATH="helm-e2e/test-repo/test-secret"
 # Left empty by default so local runs and non-TEE callers keep working.
 EXPECTED_TEE="${EXPECTED_TEE:-}"
 
+# When set, additionally assert that the KBS negotiates this TLS group when the
+# client offers only that group (e.g. "X25519MLKEM768"), so a KBS image linked
+# against an OpenSSL without ML-KEM support fails rather than silently falling
+# back to classical key exchange. The host openssl must support the group
+# (OpenSSL >= 3.5 for ML-KEM). Left empty by default.
+EXPECTED_TLS_GROUP="${EXPECTED_TLS_GROUP:-}"
+
 WORK_DIR="$(mktemp -d)"
 ADMIN_TOKEN_FILE="${WORK_DIR}/admin-token"
 KBS_CERT_FILE="${WORK_DIR}/kbs-tls.crt"
@@ -106,6 +113,21 @@ start_port_forward() {
 	die "KBS not reachable on 127.0.0.1:8080 after port-forward"
 }
 
+# Confirm KBS negotiates ${EXPECTED_TLS_GROUP} when the client offers nothing else.
+check_tls_group() {
+	local out
+
+	require_cmd openssl
+
+	log "TLS handshake offering only ${EXPECTED_TLS_GROUP}"
+	out="$(openssl s_client -connect 127.0.0.1:8080 \
+		-groups "${EXPECTED_TLS_GROUP}" </dev/null 2>&1)" || true
+	if ! grep -q "^Negotiated TLS1.3 group: ${EXPECTED_TLS_GROUP}\$" <<<"${out}"; then
+		printf '%s\n' "${out}" >&2
+		die "KBS did not negotiate TLS group ${EXPECTED_TLS_GROUP}"
+	fi
+}
+
 # Confirm the attester really runs on ${EXPECTED_TEE}. A positive check requires
 # the matching TEE type (resource must be released) and a negative check requires
 # a mismatched TEE type (resource must be denied), so we know the policy engine is
@@ -160,6 +182,10 @@ main() {
 		| base64 -d >"${KBS_CERT_FILE}"
 	[[ -s "${KBS_CERT_FILE}" ]] ||
 		die "certificate data key tls.crt is empty in Secret trustee-e2e-kbs-tls"
+
+	if [[ -n "${EXPECTED_TLS_GROUP}" ]]; then
+		check_tls_group
+	fi
 
 	kubectl get secret trustee-e2e-bootstrap-user-keys -n coco-trustee-e2e \
 		-o "jsonpath={.data.KBS_ADMIN_TOKEN}" | base64 -d >"${ADMIN_TOKEN_FILE}"
