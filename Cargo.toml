@@ -33,7 +33,7 @@ clap = { version = "4", features = ["derive"] }
 config = "0.15.23"
 const_format = "0.2.36"
 educe = "0.8"
-ear = "0.6.0"
+ear = { version = "0.6.0", default-features = false, features = ["jwt"] }
 hex = "0.4.3"
 jiff = "1.0.3"
 kbs_protocol = { git = "https://github.com/confidential-containers/guest-components.git", rev = "8c7edf51dff1160d59403cec7159e614721c93eb", default-features = false }
