@@ -53,9 +53,10 @@ jobs:
       contents: read
     with:
       leg: sample
-      runs-on: '["ubuntu-24.04"]'
+      runs-on: '["ubuntu-26.04"]'
       client-artifact: helm-e2e-kbs-client-linux-amd64
       self-hosted: false
+      expected-tls-group: X25519MLKEM768
 
   # Real TDX Helm e2e on a self-hosted runner. Unlike the PR suite, nightly runs
   # this unconditionally (no `tee-e2e` label gate) so the hardware path is
