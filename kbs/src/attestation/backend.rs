@@ -307,7 +307,7 @@ impl AttestationService {
         AUTH_SUCCESSES.inc();
 
         let response = HttpResponse::Ok()
-            .cookie(session.cookie())
+            .cookie_0_18(session.cookie())
             .json(session.challenge());
 
         self.session_map.insert(session).await?;
@@ -329,7 +329,7 @@ impl AttestationService {
         ATTESTATION_REQUESTS.inc();
 
         let cookie = request
-            .cookie(KBS_SESSION_ID)
+            .cookie_0_18(KBS_SESSION_ID)
             .context("cookie not found")
             .inspect_err(|_| ATTESTATION_ERRORS.inc())?;
 
@@ -367,7 +367,7 @@ impl AttestationService {
                 .context("Serialize token failed")?;
 
                 return Ok(HttpResponse::Ok()
-                    .cookie(session.cookie())
+                    .cookie_0_18(session.cookie())
                     .content_type("application/json")
                     .body(body));
             }
@@ -473,7 +473,7 @@ impl AttestationService {
             .inc();
 
         Ok(HttpResponse::Ok()
-            .cookie(cookie)
+            .cookie_0_18(cookie)
             .content_type("application/json")
             .body(body))
     }
@@ -483,7 +483,7 @@ impl AttestationService {
         request: &HttpRequest,
     ) -> anyhow::Result<String> {
         let cookie = request
-            .cookie(KBS_SESSION_ID)
+            .cookie_0_18(KBS_SESSION_ID)
             .context("KBS session cookie not found")?;
 
         let session = self

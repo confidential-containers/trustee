@@ -4,14 +4,12 @@
 
 use std::sync::Arc;
 
-use actix_web::cookie::{
-    Cookie,
-    time::{Duration, OffsetDateTime},
-};
+use actix_web::cookie_0_18::Cookie;
 use anyhow::{Result, bail};
 use kbs_types::{Challenge, Request};
 use key_value_storage::{KeyValueStorage, SetParameters};
 use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -69,17 +67,10 @@ impl SessionStatus {
         }
     }
 
-    pub fn cookie<'a>(&self) -> Cookie<'a> {
-        match self {
-            SessionStatus::Authed { id, timeout, .. } => Cookie::build(KBS_SESSION_ID, id.clone())
-                .expires(*timeout)
-                .finish(),
-            SessionStatus::Attested { id, timeout, .. } => {
-                Cookie::build(KBS_SESSION_ID, id.clone())
-                    .expires(*timeout)
-                    .finish()
-            }
-        }
+    pub fn cookie(&self) -> Cookie<'static> {
+        Cookie::build((KBS_SESSION_ID, self.id().to_owned()))
+            .expires(*self.timeout())
+            .build()
     }
 
     impl_member!(request, Request, Authed);
