@@ -14,8 +14,7 @@ use async_trait::async_trait;
 use educe::Educe;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
-use sqlx::PgPool;
-use sqlx::{Row, postgres::PgPoolOptions, query};
+use sqlx::{AssertSqlSafe, PgPool, Row, postgres::PgPoolOptions, query};
 use tokio::time::Instant;
 use tracing::{debug, info, instrument, warn};
 
@@ -180,7 +179,7 @@ impl PostgresClient {
             "DELETE FROM {} WHERE {EXPIRES_AT_COLUMN} <= now()",
             self.table
         );
-        if let Err(e) = query(&sql).execute(&*self.pool).await {
+        if let Err(e) = query(AssertSqlSafe(sql)).execute(&*self.pool).await {
             warn!(table = self.table, error = %e, "failed to delete expired rows");
         }
     }
@@ -229,7 +228,7 @@ impl KeyValueStorage for PostgresClient {
         }
         sql.push_str(&format!(" RETURNING {KEY_COLUMN}"));
 
-        let inserted = query(&sql)
+        let inserted = query(AssertSqlSafe(sql))
             .bind(key)
             .bind(value)
             .bind(ttl_millis)
@@ -253,7 +252,7 @@ impl KeyValueStorage for PostgresClient {
             "SELECT ({KEY_COLUMN}) FROM {} WHERE {LIVE_CONDITION}",
             self.table
         );
-        let keys = sqlx::query_scalar::<_, String>(&sql)
+        let keys = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
             .fetch_all(&*self.pool)
             .await
             .map_err(|e| KeyValueStorageError::ListKeysFailed { source: e.into() })?;
@@ -266,7 +265,7 @@ impl KeyValueStorage for PostgresClient {
             "SELECT ({VALUE_COLUMN}) FROM {} WHERE {KEY_COLUMN} = $1 AND {LIVE_CONDITION}",
             self.table
         );
-        let value = query(&sql)
+        let value = query(AssertSqlSafe(sql))
             .bind(key)
             .fetch_optional(&*self.pool)
             .await
@@ -292,7 +291,7 @@ impl KeyValueStorage for PostgresClient {
             "DELETE FROM {} WHERE {KEY_COLUMN} = $1 RETURNING {VALUE_COLUMN}, {LIVE_CONDITION} AS live",
             self.table
         );
-        let row = query(&sql)
+        let row = query(AssertSqlSafe(sql))
             .bind(key)
             .fetch_optional(&*self.pool)
             .await
@@ -383,13 +382,13 @@ mod tests {
         let pool = PgPool::connect("postgresql://postgres@localhost:6432/postgres")
             .await
             .unwrap();
-        query(&format!("DROP TABLE IF EXISTS {table}"))
+        query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
             .execute(&pool)
             .await
             .unwrap();
-        query(&format!(
+        query(AssertSqlSafe(format!(
             "CREATE TABLE {table} (value BYTEA, key TEXT PRIMARY KEY, expires_at TIMESTAMPTZ)"
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
