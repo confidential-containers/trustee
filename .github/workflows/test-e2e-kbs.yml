@@ -221,9 +221,10 @@ jobs:
       contents: read
     with:
       leg: sample
-      runs-on: '["ubuntu-24.04"]'
+      runs-on: '["ubuntu-26.04"]'
       client-artifact: helm-e2e-kbs-client-linux-amd64
       self-hosted: false
+      expected-tls-group: X25519MLKEM768
 
   helm-trustee-e2e-spire:
     name: Helm Trustee e2e (spire plugin)

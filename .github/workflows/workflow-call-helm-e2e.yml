@@ -43,6 +43,14 @@ on:
           Optional path (relative to deployment/helm-chart/) to a Helm values
           file passed as E2E_BASE_SCENARIO. When empty, the default
           scenarios/e2e-local-images.yaml is used.
+      expected-tls-group:
+        type: string
+        default: ''
+        description: >-
+          Optional TLS group (e.g. `X25519MLKEM768`) the KBS must negotiate when
+          the client offers only that group. When empty, the check is skipped.
+          The runner's openssl must support the group (OpenSSL >= 3.5 for
+          ML-KEM).
 
 permissions: {}
 
@@ -117,6 +125,7 @@ jobs:
         env:
           EXPECTED_TEE: ${{ inputs.leg }}
           HELM_E2E_SCENARIO: ${{ inputs.scenario }}
+          EXPECTED_TLS_GROUP: ${{ inputs.expected-tls-group }}
         run: |
           MAKE_EXTRA_ARGS=()
           if [ -n "${HELM_E2E_SCENARIO}" ]; then
