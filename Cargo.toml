@@ -22,7 +22,16 @@ edition = "2024"
 rust-version = "1.94.1"
 
 [workspace.dependencies]
-actix-web = "4"
+actix-web = { version = "4.22.0", default-features = false, features = [
+    "macros",
+    "compress-brotli",
+    "compress-gzip",
+    "compress-zstd",
+    "http2",
+    "unicode",
+    "compat",
+    "ws",
+] }
 actix-web-httpauth = "0.8.2"
 anyhow = "1.0"
 assert-json-diff = "2.0.2"
