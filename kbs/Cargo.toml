@@ -28,10 +28,10 @@ coco-as-builtin = ["coco-as", "attestation-service/default"]
 coco-as-builtin-no-verifier = ["coco-as"]
 
 # Use remote gRPC CoCo-AS as backend attestation service
-coco-as-grpc = ["coco-as", "mobc", "tonic", "tonic-prost", "prost"]
+coco-as-grpc = ["coco-as", "mobc", "tonic", "tonic-prost", "prost", "openssl/vendored"]
 
 # Use Intel TA as backend attestation service
-intel-trust-authority-as = ["as", "az-cvm-vtpm"]
+intel-trust-authority-as = ["as", "az-cvm-vtpm", "openssl/vendored"]
 
 # Support external gRPC plugins
 external-plugin = ["tonic", "tonic-prost", "prost", "backon", "rustls"]
