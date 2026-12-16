@@ -332,6 +332,16 @@ pub trait Verifier {
         expected_init_data_hash: &InitDataHash,
     ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>>;
 
+    /// Whether [`Verifier::evaluate`] checks the given `init_data_hash`
+    /// against the hardware evidence.
+    ///
+    /// Verifiers for platforms that have no init-data mechanism return
+    /// `false`. The attestation service then leaves the init-data claims
+    /// out of the token, because they were not verified.
+    fn binds_init_data(&self) -> bool {
+        true
+    }
+
     /// Generate the supplemental challenge
     ///
     /// Some TEE like IBM SE need a `challenge` generated on verifier side

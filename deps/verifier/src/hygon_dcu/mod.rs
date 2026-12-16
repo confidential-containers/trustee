@@ -27,6 +27,10 @@ pub struct HygonDcuVerifier {}
 
 #[async_trait]
 impl Verifier for HygonDcuVerifier {
+    fn binds_init_data(&self) -> bool {
+        false
+    }
+
     #[instrument(skip_all, name = "Hygon DCU")]
     async fn evaluate(
         &self,
