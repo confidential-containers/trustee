@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check for the SPIRE plugin: registers SPIRE entries, attests
-# as the sample TEE, and fetches an X.509-SVID + trust bundle(s) via the
-# spire plugin. Assumes `spire-setup.sh` and `deploy-spire` already ran.
+# as the sample TEE, and fetches an X.509-SVID / JWT-SVID + trust bundle(s)
+# via the spire plugin. Assumes `spire-setup.sh` and `deploy-spire` already ran.
 
 set -euo pipefail
 
@@ -34,6 +34,9 @@ ADMIN_TOKEN_FILE="${WORK_DIR}/admin-token"
 KBS_CERT_FILE="${WORK_DIR}/kbs-tls.crt"
 SVID_RESPONSE_FILE="${WORK_DIR}/svid-response.json"
 BUNDLES_RESPONSE_FILE="${WORK_DIR}/bundles-response.json"
+JWT_SVID_RESPONSE_FILE="${WORK_DIR}/jwt-svid-response.json"
+JWT_BUNDLES_RESPONSE_FILE="${WORK_DIR}/jwt-bundles-response.json"
+JWT_AUDIENCE="trustee-e2e"
 PORT_FORWARD_PID=""
 
 cleanup() {
@@ -67,7 +70,9 @@ spire_server() {
 }
 
 agent_spiffe_id() {
-	spire_server agent list | grep -m1 '^SPIFFE ID' | awk '{print $NF}'
+	local agents
+	agents="$(spire_server agent list)"
+	printf '%s\n' "${agents}" | grep -m1 '^SPIFFE ID' | awk '{print $NF}'
 }
 
 register_spire_entries() {
@@ -182,6 +187,14 @@ main() {
 	fetch_resource_with_retry "x509-bundles" "${BUNDLES_RESPONSE_FILE}"
 
 	check_svid_response "${SVID_RESPONSE_FILE}" "${WORKLOAD_SPIFFE_ID}"
+
+	log "attest (sample TEE) + fetch JWT-SVID via the spire plugin's jwt-svid resource"
+	fetch_resource_with_retry "jwt-svid?audience=${JWT_AUDIENCE}" "${JWT_SVID_RESPONSE_FILE}"
+
+	log "fetch trust bundle(s) via the spire plugin's jwt-bundles resource"
+	fetch_resource_with_retry "jwt-bundles" "${JWT_BUNDLES_RESPONSE_FILE}"
+
+	check_svid_response "${JWT_SVID_RESPONSE_FILE}" "${WORKLOAD_SPIFFE_ID}"
 
 	log "spire plugin e2e passed"
 }
