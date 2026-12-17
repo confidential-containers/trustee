@@ -2209,9 +2209,9 @@ dependencies = [
 
 [[package]]
 name = "csv-rs"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4c8d1a3c3a3573d7d33a74f612a0f1d532ef0de4eebf935374bad348df974e"
+checksum = "20e6c1efd3b2b8fb70b8971d1b3b84336eefd1f30c3c40a0d39352d039a928ef"
 dependencies = [
  "bincode",
  "bitfield 0.13.2",
