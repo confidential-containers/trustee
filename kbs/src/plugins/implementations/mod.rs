@@ -7,6 +7,8 @@ pub mod nebula_ca;
 #[cfg(feature = "pkcs11")]
 pub mod pkcs11;
 pub mod provisioner;
+#[cfg(feature = "proxy-plugin")]
+pub mod proxy;
 pub mod resource;
 pub mod sample;
 #[cfg(feature = "spire-plugin")]
@@ -20,6 +22,8 @@ pub use nebula_ca::{NebulaCaPlugin, NebulaCaPluginConfig};
 #[cfg(feature = "pkcs11")]
 pub use pkcs11::{Pkcs11Backend, Pkcs11Config};
 pub use provisioner::{Provisioner, ProvisionerConfig};
+#[cfg(feature = "proxy-plugin")]
+pub use proxy::{Proxy, ProxyConfig};
 pub use resource::{RepositoryConfig, ResourceStorage};
 pub use sample::{Sample, SampleConfig};
 #[cfg(feature = "spire-plugin")]

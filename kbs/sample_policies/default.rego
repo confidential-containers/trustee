@@ -32,10 +32,11 @@
 # 2. Resource Path data
 #    A KBS plugin call upon <plugin-name> to KBS server's path usually has format
 #    `/kbs/v0/<plugin-name>/.../<END>[?a=b&...&<QUERY>]`
-#    It will be parsed into three parts in a structured format as policy data:
+#    KBS supplies the HTTP method and parses the path and query into policy data:
 #    ```
 #    {
 #        "plugin": <plugin-name>,
+#        "method": <HTTP method>,
 #        "resource-path": [<...>, <sections>, <END>],
 #        "query": {
 #            "a": "b",
@@ -48,6 +49,7 @@
 #    ```
 #    {
 #        "plugin": "resource",
+#        "method": "GET",
 #        "resource-path": ["myrepo", "License", "key"],
 #        "query": {}
 #    }
@@ -56,6 +58,7 @@
 #    ```
 #    {
 #        "plugin": "plugin1",
+#        "method": "POST",
 #        "resource-path": ["para", "meters"],
 #        "query": {
 #           "version": "1.0.0"
