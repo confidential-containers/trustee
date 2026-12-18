@@ -105,13 +105,13 @@ impl Verifier for CCA {
             Some(value) => value,
             None => bail!("no entry found for CCA_REALM"),
         };
-        let realm_claims = &realm_mod.annotated_evidence;
+        let realm_claims = &realm_mod.attester_claims;
 
         let platform_mod = match ear.submods.get("CCA_SSD_PLATFORM") {
             Some(value) => value,
             None => bail!("no entry found for CCA_SSD_PLATFORM"),
         };
-        let platform_claims = &platform_mod.annotated_evidence;
+        let platform_claims = &platform_mod.attester_claims;
 
         let tcb = assemble_cca_evidence(realm_claims, platform_claims)?;
 
