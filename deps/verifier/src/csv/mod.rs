@@ -93,7 +93,7 @@ impl Verifier for CsvVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let CsvEvidence {
             attestation_report: report_wrapper,
             cert_chain,
@@ -178,7 +178,18 @@ impl Verifier for CsvVerifier {
                     "anonce": hex::encode(anonce.to_le_bytes()),
                     "serial_number": String::from_utf8(serial_number)?.trim_end_matches('\0'),
                 });
-                Ok(vec![(claims, "cpu".to_string())])
+                Ok(vec![VerificationResult {
+                    claims,
+                    tee_class: "cpu".to_string(),
+                    init_data_binding: match expected_init_data_hash {
+                        InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                        InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+                    },
+                    report_data_binding: match expected_report_data {
+                        ReportData::Value(_) => DataBindingStatus::Bound,
+                        ReportData::NotProvided => DataBindingStatus::NotProvided,
+                    },
+                }])
             }
             AttestationReport::V2(attestation_report_v2) => {
                 let policy = attestation_report_v2.tee_info.policy;
@@ -256,7 +267,18 @@ impl Verifier for CsvVerifier {
                         serde_json::to_value(ccel.clone().log)?,
                     );
                 }
-                Ok(vec![(claims, "cpu".to_string())])
+                Ok(vec![VerificationResult {
+                    claims,
+                    tee_class: "cpu".to_string(),
+                    init_data_binding: match expected_init_data_hash {
+                        InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                        InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+                    },
+                    report_data_binding: match expected_report_data {
+                        ReportData::Value(_) => DataBindingStatus::Bound,
+                        ReportData::NotProvided => DataBindingStatus::NotProvided,
+                    },
+                }])
             }
         }
     }
@@ -321,23 +343,69 @@ fn verify_report_signature(
 
 #[cfg(test)]
 mod tests {
-    use crate::{InitDataHash, ReportData, Verifier, csv::CsvVerifier};
+    use super::*;
+    use rstest::rstest;
 
+    #[rstest]
+    #[case(false, false, false)]
+    #[case(false, true, false)]
+    #[case(true, false, false)]
+    #[case(true, true, false)]
+    #[case(true, false, true)]
     #[tokio::test]
-    async fn test_verify_csv_evidence() {
+    async fn test_verify_csv_evidence(
+        #[case] provide_report_data: bool,
+        #[case] provide_init_data: bool,
+        #[case] mismatch: bool,
+    ) {
         let csv_evidence = tokio::fs::read("test_data/csv_evidence.json")
             .await
             .unwrap();
-        let csv_evidence = serde_json::from_slice(&csv_evidence).unwrap();
-        let csv_verifier = CsvVerifier::default();
-
-        csv_verifier
-            .evaluate(
-                csv_evidence,
-                &ReportData::NotProvided,
-                &InitDataHash::NotProvided,
-            )
-            .await
-            .expect("CSV Verifier should evaluate successfully");
+        let csv_evidence: TeeEvidence = serde_json::from_slice(&csv_evidence).unwrap();
+        let parsed: CsvEvidence = serde_json::from_value(csv_evidence.clone()).unwrap();
+        let report = AttestationReport::try_from(&parsed.attestation_report).unwrap();
+        let mut expected_report = report.tee_info().report_data().to_vec();
+        if mismatch {
+            expected_report[0] ^= 1;
+        }
+        let report_data = if provide_report_data {
+            ReportData::Value(&expected_report)
+        } else {
+            ReportData::NotProvided
+        };
+        let init_data = if provide_init_data {
+            InitDataHash::Value(b"init")
+        } else {
+            InitDataHash::NotProvided
+        };
+        let result = CsvVerifier::default()
+            .evaluate(csv_evidence, &report_data, &init_data)
+            .await;
+        if mismatch {
+            assert!(result.is_err());
+            return;
+        }
+        let results = result.expect("CSV Verifier should evaluate successfully");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tee_class, "cpu");
+        assert_eq!(
+            matches!(results[0].init_data_binding, DataBindingStatus::Unsupported),
+            provide_init_data
+        );
+        assert_eq!(
+            matches!(results[0].init_data_binding, DataBindingStatus::NotProvided),
+            !provide_init_data
+        );
+        assert_eq!(
+            matches!(results[0].report_data_binding, DataBindingStatus::Bound),
+            provide_report_data
+        );
+        assert_eq!(
+            matches!(
+                results[0].report_data_binding,
+                DataBindingStatus::NotProvided
+            ),
+            !provide_report_data
+        );
     }
 }

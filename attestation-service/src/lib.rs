@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use thiserror::Error;
 use tracing::{debug, info};
-use verifier::{InitDataHash, ReportData, TeeEvidenceParsedClaim};
+use verifier::{InitDataHash, ReportData, VerificationResult};
 
 use crate::ear_token::EarAttestationTokenBroker;
 
@@ -36,13 +36,11 @@ fn serialize_canon_json<T: Serialize>(value: T) -> Result<Vec<u8>> {
 pub type TeeEvidence = serde_json::Value;
 pub type TeeClass = String;
 
-/// Tee Claims are the output of the verifier plus some metadata
-/// that identifies the TEE type and class.
+/// A verifier result with its TEE identity and parsed input claims.
 #[derive(Debug, Serialize)]
-pub struct TeeClaims {
+pub struct VerificationContext {
     tee: Tee,
-    tee_class: TeeClass,
-    claims: TeeEvidenceParsedClaim,
+    verification_result: VerificationResult,
     init_data_claims: serde_json::Value,
     runtime_data_claims: serde_json::Value,
 }
@@ -211,7 +209,7 @@ impl AttestationService {
         verification_requests: Vec<VerificationRequest>,
         policy_ids: Vec<String>,
     ) -> Result<String> {
-        let mut tee_claims: Vec<TeeClaims> = vec![];
+        let mut verification_contexts: Vec<VerificationContext> = vec![];
 
         if verification_requests.is_empty() {
             bail!("No verification requests provided.")
@@ -244,28 +242,27 @@ impl AttestationService {
                 None => InitDataHash::NotProvided,
             };
 
-            let claims = verifier
+            let results = verifier
                 .evaluate(verification_request.evidence, &report_data, &init_data_hash)
                 .await
                 .map_err(|e| anyhow!("Verifier evaluate failed: {e:?}"))?;
 
-            for (claims_from_tee_evidence, tee_class) in claims {
+            for result in results {
                 info!(
                     tee =? verification_request.tee,
-                    tee_class = tee_class,
+                    tee_class = result.tee_class,
                     "Verifier/endorsement check passed.",
                 );
 
                 debug!(
                     "claims = {}, initdata claims = {}, runtime claims = {}",
-                    serde_json::to_string(&claims_from_tee_evidence)?,
+                    serde_json::to_string(&result.claims)?,
                     serde_json::to_string(&init_data_claims)?,
                     serde_json::to_string(&runtime_data_claims)?,
                 );
-                tee_claims.push(TeeClaims {
+                verification_contexts.push(VerificationContext {
                     tee: verification_request.tee,
-                    tee_class,
-                    claims: claims_from_tee_evidence,
+                    verification_result: result,
                     init_data_claims: init_data_claims.clone(),
                     runtime_data_claims: runtime_data_claims.clone(),
                 });
@@ -274,7 +271,7 @@ impl AttestationService {
 
         let attestation_results_token = self
             .token_broker
-            .issue(tee_claims, policy_ids, Some(self.rvps.clone()))
+            .issue(verification_contexts, policy_ids, Some(self.rvps.clone()))
             .await?;
         Ok(attestation_results_token)
     }

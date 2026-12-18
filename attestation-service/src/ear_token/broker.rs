@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::ear_token::EarTokenConfiguration;
 use crate::rvps::RvpsClient;
-use crate::{TeeClaims, ear_token::claims::TransformedClaims};
+use crate::{VerificationContext, ear_token::claims::TransformedClaims};
 
 /// The policy claim that will hold trust claims.
 pub const TRUST_CLAIMS_RULE: &str = "data.policy.trust_claims";
@@ -159,7 +159,7 @@ pub struct EvaluationResult {
 impl EarAttestationTokenBroker {
     pub async fn issue(
         &self,
-        all_tee_claims: Vec<TeeClaims>,
+        verification_contexts: Vec<VerificationContext>,
         policy_ids: Vec<String>,
         rvps_client: Option<RvpsClient>,
     ) -> Result<String> {
@@ -175,14 +175,15 @@ impl EarAttestationTokenBroker {
         let mut submods = BTreeMap::new();
 
         // Create an appraisal for each device
-        for tee_claims in all_tee_claims {
+        for context in verification_contexts {
             let mut appraisal = Appraisal::new();
+            let tee_class = context.verification_result.tee_class.clone();
 
             let transformed_claims = TransformedClaims::new(
-                tee_claims.claims,
-                tee_claims.init_data_claims.clone(),
-                tee_claims.runtime_data_claims.clone(),
-                tee_claims.tee,
+                context.verification_result,
+                context.init_data_claims,
+                context.runtime_data_claims,
+                context.tee,
                 self.config.verbose_token,
             )?;
 
@@ -190,7 +191,7 @@ impl EarAttestationTokenBroker {
 
             // There is a policy for each tee class.
             // The cpu tee class is loaded as the default.
-            let policy_id = format!("{}_{}", policy_ids[0], tee_claims.tee_class);
+            let policy_id = format!("{}_{}", policy_ids[0], tee_class);
             let mut extensions = vec![sha256_extend_extension()];
             if let Some(ref rvps_client) = rvps_client {
                 let rvps_client = rvps_client.clone();
@@ -321,17 +322,17 @@ impl EarAttestationTokenBroker {
             )];
             appraisal.update_status_from_trust_vector();
 
-            if let Some(index) = tee_class_indices.get_mut(&tee_claims.tee_class) {
+            if let Some(index) = tee_class_indices.get_mut(&tee_class) {
                 *index += 1;
             } else {
-                tee_class_indices.insert(tee_claims.tee_class.clone(), 0);
+                tee_class_indices.insert(tee_class.clone(), 0);
             }
 
             let submod_name = format!(
                 "{}{}",
-                tee_claims.tee_class,
+                tee_class,
                 // We know this key will exist because of the logic above.
-                tee_class_indices.get(&tee_claims.tee_class).unwrap()
+                tee_class_indices.get(&tee_class).unwrap()
             );
             submods.insert(submod_name, appraisal);
         }
@@ -502,8 +503,9 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use tempfile::NamedTempFile;
+    use verifier::{DataBindingStatus, VerificationResult};
 
-    use crate::{AS_POLICY_STORAGE_NAMESPACE, TeeClaims, ear_token::TokenSignerConfig};
+    use crate::{AS_POLICY_STORAGE_NAMESPACE, VerificationContext, ear_token::TokenSignerConfig};
 
     use super::*;
 
@@ -586,10 +588,14 @@ mod tests {
 
         let _token = broker
             .issue(
-                vec![TeeClaims {
+                vec![VerificationContext {
                     tee: Tee::Sample,
-                    tee_class: "cpu".to_string(),
-                    claims: json!({"claim": "claim1"}),
+                    verification_result: VerificationResult {
+                        tee_class: "cpu".to_string(),
+                        claims: json!({"claim": "claim1"}),
+                        init_data_binding: DataBindingStatus::Unsupported,
+                        report_data_binding: DataBindingStatus::Bound,
+                    },
                     runtime_data_claims: json!({"runtime_data": "111"}),
                     init_data_claims: json!({"initdata": "111"}),
                 }],
@@ -636,10 +642,14 @@ mod tests {
             .unwrap();
         let token = broker
             .issue(
-                vec![TeeClaims {
+                vec![VerificationContext {
                     tee: Tee::Sample,
-                    tee_class: "cpu".to_string(),
-                    claims: json!({"claim": "claim1"}),
+                    verification_result: VerificationResult {
+                        tee_class: "cpu".to_string(),
+                        claims: json!({"claim": "claim1"}),
+                        init_data_binding: DataBindingStatus::Unsupported,
+                        report_data_binding: DataBindingStatus::Bound,
+                    },
                     runtime_data_claims: json!({"runtime_data": "111"}),
                     init_data_claims: json!({"initdata": "111"}),
                 }],

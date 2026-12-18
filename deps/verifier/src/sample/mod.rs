@@ -25,7 +25,7 @@ impl Verifier for Sample {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let tee_evidence = serde_json::from_value::<SampleTeeEvidence>(evidence)
             .context("Deserialize Quote failed.")?;
 
@@ -44,7 +44,20 @@ impl Verifier for Sample {
             }
         }
 
-        Ok(vec![(claims, "cpu".to_string())])
+        let res = VerificationResult {
+            claims,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: match expected_report_data {
+                ReportData::Value(_) => DataBindingStatus::Bound,
+                ReportData::NotProvided => DataBindingStatus::NotProvided,
+            },
+        };
+
+        Ok(vec![res])
     }
 }
 
@@ -96,4 +109,78 @@ fn parse_tee_evidence(quote: &SampleTeeEvidence) -> Result<TeeEvidenceParsedClai
     });
 
     Ok(claims_map as TeeEvidenceParsedClaim)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(false, false)]
+    #[case(false, true)]
+    #[case(true, false)]
+    #[case(true, true)]
+    #[tokio::test]
+    async fn reports_binding_status(
+        #[case] provide_report_data: bool,
+        #[case] provide_init_data: bool,
+    ) {
+        let report = b"report";
+        let report_data = if provide_report_data {
+            ReportData::Value(report)
+        } else {
+            ReportData::NotProvided
+        };
+        let init_data = if provide_init_data {
+            InitDataHash::Value(b"init")
+        } else {
+            InitDataHash::NotProvided
+        };
+        let evidence = json!({
+            "svn": "1",
+            "report_data": base64::engine::general_purpose::STANDARD.encode(report),
+        });
+        let results = Sample::default()
+            .evaluate(evidence, &report_data, &init_data)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result.tee_class, "cpu");
+        assert_eq!(
+            matches!(result.init_data_binding, DataBindingStatus::Unsupported),
+            provide_init_data
+        );
+        assert_eq!(
+            matches!(result.init_data_binding, DataBindingStatus::NotProvided),
+            !provide_init_data
+        );
+        assert_eq!(
+            matches!(result.report_data_binding, DataBindingStatus::Bound),
+            provide_report_data
+        );
+        assert_eq!(
+            matches!(result.report_data_binding, DataBindingStatus::NotProvided),
+            !provide_report_data
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_report_data_mismatch() {
+        let evidence = json!({
+            "svn": "1",
+            "report_data": base64::engine::general_purpose::STANDARD.encode(b"actual"),
+        });
+        assert!(
+            Sample::default()
+                .evaluate(
+                    evidence,
+                    &ReportData::Value(b"expected"),
+                    &InitDataHash::NotProvided,
+                )
+                .await
+                .is_err()
+        );
+    }
 }

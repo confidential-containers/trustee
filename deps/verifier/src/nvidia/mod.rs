@@ -403,8 +403,8 @@ impl Verifier for Nvidia {
         &self,
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
-        _expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+        expected_init_data_hash: &InitDataHash,
+    ) -> Result<Vec<VerificationResult>> {
         let devices: NvDeviceEvidence = serde_json::from_value(evidence)
             .context("Failed to deserialize the NVIDIA device evidence")?;
         let mut all_devices_claims: Vec<(TeeEvidenceParsedClaim, String)> = Vec::new();
@@ -458,7 +458,18 @@ impl Verifier for Nvidia {
             all_devices_claims.push((ppcie_claims, "ppcie".to_string()));
         }
 
-        Ok(all_devices_claims)
+        Ok(all_devices_claims
+            .into_iter()
+            .map(|(claims, tee_class)| VerificationResult {
+                claims,
+                tee_class,
+                init_data_binding: match expected_init_data_hash {
+                    InitDataHash::Value(_) => DataBindingStatus::Unsupported,
+                    InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+                },
+                report_data_binding: DataBindingStatus::Bound,
+            })
+            .collect())
     }
 }
 
@@ -593,6 +604,16 @@ mod tests {
             .await
             .unwrap();
 
-        println!("{:?}", serde_json::to_string(&claims));
+        for result in claims {
+            assert!(matches!(
+                result.init_data_binding,
+                DataBindingStatus::NotProvided
+            ));
+            assert!(matches!(
+                result.report_data_binding,
+                DataBindingStatus::Bound
+            ));
+            println!("{:?}", serde_json::to_string(&result.claims));
+        }
     }
 }

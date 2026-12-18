@@ -16,7 +16,7 @@ use super::intel_dcap::{
     extend_using_custom_claims, pck::parse_platform_info,
 };
 use super::tdx::claims::generate_parsed_claim;
-use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use super::{DataBindingStatus, TeeEvidence, VerificationResult, Verifier};
 use crate::{InitDataHash, ReportData};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -53,7 +53,7 @@ impl Verifier for AzTdxVtpm {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let ReportData::Value(expected_report_data) = expected_report_data else {
             bail!("unexpected empty report data");
         };
@@ -98,14 +98,22 @@ impl Verifier for AzTdxVtpm {
         let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
         verify_init_data(expected_init_data_hash, &pcr_refs)?;
 
-        let mut claim = generate_parsed_claim(&td_quote, None, &platform_info)?;
+        let mut claim = generate_parsed_claim(&td_quote, None, None, &platform_info)?;
         extend_claim(&mut claim, &tpm_quote)?;
         extend_using_custom_claims(&mut claim, custom_claims)?;
 
         let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote)?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
-        Ok(vec![(claim, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims: claim,
+            tee_class: "cpu".to_string(),
+            init_data_binding: match expected_init_data_hash {
+                InitDataHash::Value(_) => DataBindingStatus::Bound,
+                InitDataHash::NotProvided => DataBindingStatus::NotProvided,
+            },
+            report_data_binding: DataBindingStatus::Bound,
+        }])
     }
 }
 
@@ -164,7 +172,15 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
+        assert!(matches!(
+            claims[0].init_data_binding,
+            DataBindingStatus::NotProvided
+        ));
+        assert!(matches!(
+            claims[0].report_data_binding,
+            DataBindingStatus::Bound
+        ));
+        let claims_values = claims[0].claims.clone();
         assert!(claims_values["report_data"] == "6368616c6c656e6765");
         assert!(
             claims_values["tpm"]["pcr00"]
