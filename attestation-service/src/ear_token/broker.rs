@@ -559,6 +559,141 @@ mod tests {
         assert!(extend(vec![regorus::Value::from("00")]).is_err());
     }
 
+    /// Evaluates the `hardware` trust claim of the default CPU policy for the
+    /// given SNP claims. `reference_values` stands in for the RVPS: an id that
+    /// is not in it yields NULL, like a reference value that was never set.
+    fn eval_default_cpu_policy_snp_hardware(claims: Value, reference_values: Value) -> i64 {
+        let mut engine = regorus::Engine::new();
+        let ext = RegorusExtension {
+            name: "query_reference_value".to_string(),
+            id: 1,
+            extension: Box::new(move |params: Vec<regorus::Value>| {
+                let id = params[0].as_string()?;
+                match reference_values.get(id.as_ref()) {
+                    Some(v) => Ok(regorus::Value::from_json_str(&v.to_string())?),
+                    None => Ok(regorus::Value::Null),
+                }
+            }),
+        };
+        engine
+            .add_extension(ext.name, ext.id, ext.extension)
+            .unwrap();
+        engine
+            .add_policy(
+                "".to_string(),
+                include_str!("ear_default_policy_cpu.rego").to_string(),
+            )
+            .unwrap();
+        engine
+            .set_input_json(&json!({ "snp": claims }).to_string())
+            .unwrap();
+        engine
+            .eval_rule("data.policy.hardware".to_string())
+            .unwrap()
+            .as_i64()
+            .unwrap()
+    }
+
+    // The `hardware` trust claim is 2 if the hardware and firmware were
+    // recognized, and 97 (the default) if they were not.
+    const HARDWARE_RECOGNIZED: i64 = 2;
+    const HARDWARE_NOT_RECOGNIZED: i64 = 97;
+
+    /// SNP claims of a processor before Venice, which reports a boot loader
+    /// and a microcode SVN in its TCB.
+    fn pre_venice_snp_claims() -> Value {
+        json!({
+            "reported_tcb_bootloader": 3,
+            "reported_tcb_microcode": 15,
+            "reported_tcb_fmc": null,
+            "reported_tcb_snp": 8,
+            "reported_tcb_tee": 1,
+        })
+    }
+
+    fn pre_venice_snp_reference_values() -> Value {
+        json!({
+            "snp_bootloader": [3],
+            "snp_microcode": [15],
+            "snp_snp_svn": [8],
+            "snp_tee_svn": [1],
+        })
+    }
+
+    /// SNP claims of a Venice processor, which reports neither a boot loader
+    /// nor a microcode SVN in its TCB, but an FMC SVN.
+    fn venice_snp_claims() -> Value {
+        json!({
+            "reported_tcb_bootloader": null,
+            "reported_tcb_microcode": null,
+            "reported_tcb_fmc": 5,
+            "reported_tcb_snp": 8,
+            "reported_tcb_tee": 1,
+        })
+    }
+
+    fn venice_snp_reference_values() -> Value {
+        json!({
+            "snp_fmc": [5],
+            "snp_snp_svn": [8],
+            "snp_tee_svn": [1],
+        })
+    }
+
+    #[test]
+    fn test_default_policy_snp_hardware_pre_venice() {
+        assert_eq!(
+            eval_default_cpu_policy_snp_hardware(
+                pre_venice_snp_claims(),
+                pre_venice_snp_reference_values()
+            ),
+            HARDWARE_RECOGNIZED
+        );
+    }
+
+    #[test]
+    fn test_default_policy_snp_hardware_venice() {
+        assert_eq!(
+            eval_default_cpu_policy_snp_hardware(
+                venice_snp_claims(),
+                venice_snp_reference_values()
+            ),
+            HARDWARE_RECOGNIZED
+        );
+
+        // Each of the three SVNs is compared on its own.
+        for claim in ["reported_tcb_fmc", "reported_tcb_snp", "reported_tcb_tee"] {
+            let mut claims = venice_snp_claims();
+            claims[claim] = json!(99);
+            assert_eq!(
+                eval_default_cpu_policy_snp_hardware(claims, venice_snp_reference_values()),
+                HARDWARE_NOT_RECOGNIZED,
+                "{claim} is not a reference value"
+            );
+        }
+
+        // The rule is only for a TCB without a boot loader and a microcode SVN.
+        // A report that carries one of them must not skip its comparison.
+        for claim in ["reported_tcb_bootloader", "reported_tcb_microcode"] {
+            let mut claims = venice_snp_claims();
+            claims[claim] = json!(3);
+            assert_eq!(
+                eval_default_cpu_policy_snp_hardware(claims, venice_snp_reference_values()),
+                HARDWARE_NOT_RECOGNIZED,
+                "{claim} is reported"
+            );
+        }
+
+        // The pre-Venice reference values do not recognize a Venice processor.
+        assert_eq!(
+            eval_default_cpu_policy_snp_hardware(
+                venice_snp_claims(),
+                pre_venice_snp_reference_values()
+            ),
+            HARDWARE_NOT_RECOGNIZED
+        );
+    }
+
     #[tokio::test]
     async fn test_issue_ear_ephemeral_key() {
         // use default config with no signer.

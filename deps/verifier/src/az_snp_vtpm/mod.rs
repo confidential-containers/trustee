@@ -9,7 +9,7 @@ use self::compat::Evidence;
 use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
 use crate::snp::{
     CERT_CHAINS, HW_ID_OID, LOADER_SPL_OID, SNP_SPL_OID, TEE_SPL_OID, UCODE_SPL_OID,
-    get_common_name, get_oid_int, get_oid_octets, get_processor_generation,
+    get_common_name, get_oid_int, get_oid_octets, processor_generation_from_cpuid,
 };
 use crate::{InitDataHash, ReportData};
 use anyhow::{Context, Result, anyhow, bail};
@@ -29,7 +29,8 @@ use openssl::x509::X509;
 use openssl::{ec::EcKey, ecdsa, sha::sha384};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sev::parser::ByteParser;
+// az-snp-vtpm re-exports the sev 7.x AttestationReport, see sev_v7 in Cargo.toml
+use sev_v7::parser::ByteParser;
 use std::collections::BTreeMap;
 use thiserror::Error;
 use tracing::{debug, instrument, warn};
@@ -270,9 +271,10 @@ impl Verifier for AzSnpVtpm {
         };
         let vcek = Vcek(vcek_x509);
 
-        let snp_report = hcl_report.try_into()?;
+        let snp_report: AttestationReport = hcl_report.try_into()?;
         let proc_gen =
-            get_processor_generation(&snp_report).context("Failed to get CPU Generation")?;
+            processor_generation_from_cpuid(snp_report.cpuid_fam_id, snp_report.cpuid_mod_id)
+                .context("Failed to get CPU Generation")?;
 
         let Some(vendor_certs) = CERT_CHAINS.get(&proc_gen) else {
             return Err(CertError::VcekValidationFailed(format!("{:?}", proc_gen)).into());

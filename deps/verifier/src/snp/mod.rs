@@ -19,8 +19,9 @@ use sev::{
     certs::snp::{Certificate, Chain, Verifiable, ca::Chain as CaChain},
     firmware::{
         guest::AttestationReport,
-        host::{CertTableEntry, CertType},
+        host::{CertTableEntry, CertType, TcbVersion},
     },
+    parser::ByteParser,
 };
 use std::{
     collections::HashMap,
@@ -69,31 +70,40 @@ const KDS_OFFLINE_STORE_PATH: &str = "/opt/confidential-containers/attestation-s
 
 /// Attestation report versions supported
 const REPORT_VERSION_MIN: u32 = 3;
-const REPORT_VERSION_MAX: u32 = 5;
+const REPORT_VERSION_MAX: u32 = 6;
 
 pub(crate) static CERT_CHAINS: LazyLock<HashMap<ProcessorGeneration, VendorCertificates>> =
     LazyLock::new(|| {
         let mut map = HashMap::new();
         for proc in ProcessorGeneration::iter() {
-            let cert_authority = match proc {
+            let cert_authority: &[u8] = match proc {
                 ProcessorGeneration::Milan => include_bytes!("milan_ask_ark_asvk.pem"),
                 ProcessorGeneration::Genoa => include_bytes!("genoa_ask_ark_asvk.pem"),
                 ProcessorGeneration::Turin => include_bytes!("turin_ask_ark_asvk.pem"),
+                ProcessorGeneration::Venice => include_bytes!("venice_ask_ark.pem"),
             };
 
             let certs = X509::stack_from_pem(cert_authority).unwrap();
 
-            if certs.len() != 3 {
-                panic!(
+            let vendor_certs = match (proc.has_vlek_chain(), certs.as_slice()) {
+                (true, [ask, ark, asvk]) => VendorCertificates {
+                    ask: Certificate::from(ask.clone()),
+                    ark: Certificate::from(ark.clone()),
+                    asvk: Some(Certificate::from(asvk.clone())),
+                },
+                (false, [ask, ark]) => VendorCertificates {
+                    ask: Certificate::from(ask.clone()),
+                    ark: Certificate::from(ark.clone()),
+                    asvk: None,
+                },
+                (true, _) => panic!(
                     "Malformed cached Vendor Certs for {} processor (ASK, ARK, ASVK)",
                     proc
-                );
-            }
-
-            let vendor_certs = VendorCertificates {
-                ask: Certificate::from(certs[0].clone()),
-                ark: Certificate::from(certs[1].clone()),
-                asvk: Certificate::from(certs[2].clone()),
+                ),
+                (false, _) => panic!(
+                    "Malformed cached Vendor Certs for {} processor (ASK, ARK)",
+                    proc
+                ),
             };
 
             map.insert(proc, vendor_certs);
@@ -110,17 +120,63 @@ fn init_cache_manager() -> MokaManager {
 
 // convert TCB values into corresponding filename prefix for offline cert
 // caching (only used for OfflineStore option)
+//
+// Layout per generation:
+//   Milan, Genoa: bl{BL}_tee{TEE}_snp{SNP}_ucode{UCODE}
+//   Turin:        bl{BL}_tee{TEE}_snp{SNP}_ucode{UCODE}_fmc{FMC}
+//   Venice:       tee{TEE}_snp{SNP}_fmc{FMC}
+// Each component is only emitted if the report carries it. Venice reports
+// neither a bootloader nor a microcode SVN in the TCB.
 fn format_tcb_prefix(att_report: &AttestationReport) -> String {
     let tcb = &att_report.reported_tcb;
-    let mut tcb_prefix = format!(
-        "bl{:02}_tee{:02}_snp{:02}_ucode{:02}",
-        tcb.bootloader, tcb.tee, tcb.snp, tcb.microcode,
-    );
+    let mut tcb_prefix = String::new();
+    if let Some(bl) = tcb.bootloader {
+        write!(tcb_prefix, "bl{:02}_", bl).unwrap();
+    }
+    write!(tcb_prefix, "tee{:02}_snp{:02}", tcb.tee, tcb.snp).unwrap();
+    if let Some(ucode) = tcb.microcode {
+        write!(tcb_prefix, "_ucode{:02}", ucode).unwrap();
+    }
     if let Some(fmc) = tcb.fmc {
         write!(tcb_prefix, "_fmc{:02}", fmc).unwrap();
     }
 
     tcb_prefix
+}
+
+/// Builds the TCB query parameters of a KDS VCEK request, e.g.
+/// `fmcSPL=05&blSPL=03&teeSPL=01&snpSPL=08&ucodeSPL=15`.
+///
+/// The set of parameters depends on the processor generation:
+/// - Milan, Genoa: `blSPL`, `teeSPL`, `snpSPL`, `ucodeSPL`
+/// - Turin: `fmcSPL` followed by the above
+/// - Venice: `fmcSPL`, `teeSPL`, `snpSPL` (no bootloader/microcode in the TCB)
+fn kds_vcek_tcb_params(proc_gen: &ProcessorGeneration, tcb: &TcbVersion) -> Result<String> {
+    fn require(value: Option<u8>, name: &str, proc_gen: &ProcessorGeneration) -> Result<u8> {
+        value.ok_or_else(|| anyhow!("A {proc_gen} processor must have a {name} value"))
+    }
+
+    let mut params = Vec::new();
+
+    if proc_gen.has_fmc() {
+        params.push(format!("fmcSPL={:02}", require(tcb.fmc, "fmc", proc_gen)?));
+    }
+    if proc_gen.has_bootloader_and_microcode() {
+        params.push(format!(
+            "blSPL={:02}",
+            require(tcb.bootloader, "bootloader", proc_gen)?
+        ));
+    }
+    params.push(format!("teeSPL={:02}", tcb.tee));
+    params.push(format!("snpSPL={:02}", tcb.snp));
+    if proc_gen.has_bootloader_and_microcode() {
+        params.push(format!(
+            "ucodeSPL={:02}",
+            require(tcb.microcode, "microcode", proc_gen)?
+        ));
+    }
+
+    Ok(params.join("&"))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -221,7 +277,8 @@ impl Snp {
         proc_gen: ProcessorGeneration,
     ) -> String {
         match proc_gen {
-            ProcessorGeneration::Turin => {
+            // Turin and Venice identify the chip by the first 8 bytes only.
+            ProcessorGeneration::Turin | ProcessorGeneration::Venice => {
                 let shorter_bytes: &[u8] = &att_report.chip_id[0..8];
                 hex::encode(shorter_bytes)
             }
@@ -247,37 +304,12 @@ impl Snp {
         let hw_id = self.parse_hw_id_from_vcek(att_report, proc_gen.clone());
 
         // Request VCEK from KDS
-        let vcek_url: String = match proc_gen {
-            ProcessorGeneration::Turin => {
-                let Some(fmc) = att_report.reported_tcb.fmc else {
-                    bail!("A Turin processor must have a fmc value");
-                };
-
-                format!(
-                    "{}{KDS_VCEK}/{}/\
-                    {hw_id}?fmcSPL={:02}&blSPL={:02}&teeSPL={:02}&snpSPL={:02}&ucodeSPL={:02}",
-                    kds_url.unwrap_or(KDS_CERT_SITE.to_string()),
-                    proc_gen,
-                    fmc,
-                    att_report.reported_tcb.bootloader,
-                    att_report.reported_tcb.tee,
-                    att_report.reported_tcb.snp,
-                    att_report.reported_tcb.microcode
-                )
-            }
-            _ => {
-                format!(
-                    "{}{KDS_VCEK}/{}/\
-                    {hw_id}?blSPL={:02}&teeSPL={:02}&snpSPL={:02}&ucodeSPL={:02}",
-                    kds_url.unwrap_or(KDS_CERT_SITE.to_string()),
-                    proc_gen,
-                    att_report.reported_tcb.bootloader,
-                    att_report.reported_tcb.tee,
-                    att_report.reported_tcb.snp,
-                    att_report.reported_tcb.microcode
-                )
-            }
-        };
+        let vcek_url = format!(
+            "{}{KDS_VCEK}/{}/{hw_id}?{}",
+            kds_url.unwrap_or(KDS_CERT_SITE.to_string()),
+            proc_gen,
+            kds_vcek_tcb_params(proc_gen, &att_report.reported_tcb)?
+        );
 
         let client = self.build_vcek_client();
         let start = Instant::now();
@@ -353,7 +385,9 @@ pub(crate) enum VendorEndorsementKey {
 pub(crate) struct VendorCertificates {
     pub(crate) ask: Certificate,
     pub(crate) ark: Certificate,
-    pub(crate) asvk: Certificate,
+    /// ASVK (VLEK signing key). `None` for generations whose VLEK chain is not
+    /// published by AMD KDS, see [`ProcessorGeneration::has_vlek_chain`].
+    pub(crate) asvk: Option<Certificate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, EnumString, Display, EnumIter, Hash)]
@@ -367,6 +401,28 @@ pub(crate) enum ProcessorGeneration {
 
     /// 5th Gen AMD EPYC Processor (Standard)
     Turin,
+
+    /// 6th Gen AMD EPYC Processor (Standard)
+    Venice,
+}
+
+impl ProcessorGeneration {
+    /// Whether the TCB of this generation contains an FMC SVN.
+    fn has_fmc(&self) -> bool {
+        matches!(self, Self::Turin | Self::Venice)
+    }
+
+    /// Whether the TCB of this generation contains bootloader and microcode
+    /// SVNs. Venice reports neither.
+    fn has_bootloader_and_microcode(&self) -> bool {
+        !matches!(self, Self::Venice)
+    }
+
+    /// Whether a VLEK chain (ASVK) is bundled for this generation. AMD KDS
+    /// does not publish one for Venice yet.
+    fn has_vlek_chain(&self) -> bool {
+        !matches!(self, Self::Venice)
+    }
 }
 
 #[async_trait]
@@ -450,13 +506,22 @@ impl Verifier for Snp {
 
                 // Make sure we have all the required certificates
                 // Missing certs will be filled with the vendor certs
+                let ask = match ask {
+                    Some(ask) => ask,
+                    None => match vek_type {
+                        VendorEndorsementKey::Vlek => vendor_certs.asvk.clone().ok_or_else(|| {
+                            anyhow!(
+                                "No VLEK certificate chain is bundled for {proc_gen} processors. \
+                                 The ASVK must be provided as the ASK entry of the cert chain"
+                            )
+                        })?,
+                        VendorEndorsementKey::Vcek => vendor_certs.ask.clone(),
+                    },
+                };
                 let chain = Chain {
                     ca: CaChain {
                         ark: ark.unwrap_or_else(|| vendor_certs.ark.clone()),
-                        ask: ask.unwrap_or_else(|| match vek_type {
-                            VendorEndorsementKey::Vlek => vendor_certs.asvk.clone(),
-                            VendorEndorsementKey::Vcek => vendor_certs.ask.clone(),
-                        }),
+                        ask,
                     },
                     vek: vek.clone(),
                 };
@@ -502,6 +567,9 @@ impl Verifier for Snp {
         (&vek, &report)
             .verify()
             .context("Report signature verification against VEK signature failed")?;
+
+        // From here on, only use the fields that the signature covers
+        let report = signed_report(&report)?;
 
         // Verify the TCB values in the report against the VEK
         verify_report_tcb(&report, vek, proc_gen).context("Reported TCB values do not match")?;
@@ -604,27 +672,43 @@ pub(crate) fn verify_report_tcb(
 
     // tcb version
     // these integer extensions are 3 bytes with the last byte as the data
-    if get_oid_int(&parsed_endorsement_key, UCODE_SPL_OID)? != report.reported_tcb.microcode {
-        return Err(anyhow!("Microcode version mismatch"));
+    let tcb = &report.reported_tcb;
+
+    // Venice does not report microcode and bootloader in the TCB
+    if proc_gen.has_bootloader_and_microcode() {
+        let microcode = tcb
+            .microcode
+            .ok_or_else(|| anyhow!("Report TCB is missing the microcode version"))?;
+        if get_oid_int(&parsed_endorsement_key, UCODE_SPL_OID)? != microcode {
+            return Err(anyhow!("Microcode version mismatch"));
+        }
     }
 
-    if get_oid_int(&parsed_endorsement_key, SNP_SPL_OID)? != report.reported_tcb.snp {
+    if get_oid_int(&parsed_endorsement_key, SNP_SPL_OID)? != tcb.snp {
         return Err(anyhow!("SNP version mismatch"));
     }
 
-    if get_oid_int(&parsed_endorsement_key, TEE_SPL_OID)? != report.reported_tcb.tee {
+    if get_oid_int(&parsed_endorsement_key, TEE_SPL_OID)? != tcb.tee {
         return Err(anyhow!("TEE version mismatch"));
     }
 
-    if get_oid_int(&parsed_endorsement_key, LOADER_SPL_OID)? != report.reported_tcb.bootloader {
-        return Err(anyhow!("Boot loader version mismatch"));
+    if proc_gen.has_bootloader_and_microcode() {
+        let bootloader = tcb
+            .bootloader
+            .ok_or_else(|| anyhow!("Report TCB is missing the boot loader version"))?;
+        if get_oid_int(&parsed_endorsement_key, LOADER_SPL_OID)? != bootloader {
+            return Err(anyhow!("Boot loader version mismatch"));
+        }
     }
 
     // FMC is a Turin+ field only
-    if proc_gen == ProcessorGeneration::Turin
-        && get_oid_int(&parsed_endorsement_key, FMC_SPL_OID)? != report.reported_tcb.fmc.unwrap()
-    {
-        return Err(anyhow!("FMC version mismatch"));
+    if proc_gen.has_fmc() {
+        let fmc = tcb
+            .fmc
+            .ok_or_else(|| anyhow!("Report TCB is missing the FMC version"))?;
+        if get_oid_int(&parsed_endorsement_key, FMC_SPL_OID)? != fmc {
+            return Err(anyhow!("FMC version mismatch"));
+        }
     }
 
     Ok(())
@@ -644,10 +728,17 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
         "policy_single_socket": report.policy.single_socket_required(),
 
         // versioning info
+        // bootloader and microcode are null on Venice, fmc is null before Turin
         "reported_tcb_bootloader": report.reported_tcb.bootloader,
         "reported_tcb_tee": report.reported_tcb.tee,
         "reported_tcb_snp": report.reported_tcb.snp,
         "reported_tcb_microcode": report.reported_tcb.microcode,
+        "reported_tcb_fmc": report.reported_tcb.fmc,
+
+        // extended TCB versions, only reported by Venice (null otherwise)
+        "current_etcb": report.current_etcb,
+        "launch_etcb": report.launch_etcb,
+        "committed_etcb": report.committed_etcb,
 
         // signing key info
         "signing_key": report.key_info.signing_key(),
@@ -695,16 +786,39 @@ pub(crate) fn get_common_name(cert: &x509::X509) -> Result<String> {
     Ok(common_name)
 }
 
+/// Returns the report as it was signed.
+///
+/// The evidence is JSON, so the report can carry fields that the signature does
+/// not cover for the processor generation of the report, such as an FMC SVN on
+/// Genoa or a boot loader SVN on Venice. Encoding the report only writes the
+/// signed fields, so parsing the result drops all the others.
+fn signed_report(report: &AttestationReport) -> Result<AttestationReport> {
+    let bytes = report
+        .to_bytes()
+        .context("Failed to encode the attestation report")?;
+
+    AttestationReport::from_bytes(&bytes).context("Failed to parse the encoded attestation report")
+}
+
 /// Determines the processor model based on the family and model IDs from the attestation report.
 pub(crate) fn get_processor_generation(
     att_report: &AttestationReport,
 ) -> Result<ProcessorGeneration> {
-    let cpu_fam = att_report
-        .cpuid_fam_id
+    processor_generation_from_cpuid(att_report.cpuid_fam_id, att_report.cpuid_mod_id)
+}
+
+/// Determines the processor model based on the CPUID family and model.
+///
+/// This only takes plain integers, so it can be shared with verifiers that
+/// parse the report with a different version of the `sev` crate.
+pub(crate) fn processor_generation_from_cpuid(
+    cpu_fam: Option<u8>,
+    cpu_mod: Option<u8>,
+) -> Result<ProcessorGeneration> {
+    let cpu_fam = cpu_fam
         .ok_or_else(|| anyhow::anyhow!("Attestation report version 3+ is missing CPU family ID"))?;
 
-    let cpu_mod = att_report
-        .cpuid_mod_id
+    let cpu_mod = cpu_mod
         .ok_or_else(|| anyhow::anyhow!("Attestation report version 3+ is missing CPU model ID"))?;
 
     match cpu_fam {
@@ -715,7 +829,7 @@ pub(crate) fn get_processor_generation(
         },
         0x1A => match cpu_mod {
             0x0..=0x11 => Ok(ProcessorGeneration::Turin),
-
+            0x50..=0x5F | 0xC0..=0xCF => Ok(ProcessorGeneration::Venice),
             _ => Err(anyhow::anyhow!("Processor model not supported")),
         },
         _ => Err(anyhow::anyhow!("Processor family not supported")),
@@ -740,15 +854,13 @@ mod tests {
 
     #[test]
     fn test_format_tcb_prefix() {
-        use sev::firmware::host::TcbVersion;
-
         // Test non-Turin processor (Milan)
         let mut report_milan = AttestationReport::from_bytes(VCEK_REPORT).unwrap();
         report_milan.reported_tcb = TcbVersion {
-            bootloader: 2,
+            bootloader: Some(2),
             tee: 0,
             snp: 6,
-            microcode: 21,
+            microcode: Some(21),
             fmc: None,
         };
         let result = format_tcb_prefix(&report_milan);
@@ -757,10 +869,10 @@ mod tests {
         // Test Turin processor with fmc
         let mut report_turin = AttestationReport::from_bytes(VCEK_REPORT).unwrap();
         report_turin.reported_tcb = TcbVersion {
-            bootloader: 3,
+            bootloader: Some(3),
             tee: 1,
             snp: 8,
-            microcode: 15,
+            microcode: Some(15),
             fmc: Some(5),
         };
         let result = format_tcb_prefix(&report_turin);
@@ -771,12 +883,401 @@ mod tests {
         report_turin.reported_tcb.fmc = None;
         let result = format_tcb_prefix(&report_turin);
         assert_eq!(result, "bl03_tee01_snp08_ucode15");
+
+        // Venice has no bootloader and microcode in the TCB
+        let result = format_tcb_prefix(&venice_report());
+        assert_eq!(result, "tee01_snp08_fmc05");
+    }
+
+    /// Synthetic Venice (family 1Ah, model 50h) v6 report.
+    fn venice_report() -> AttestationReport {
+        AttestationReport {
+            version: 6,
+            cpuid_fam_id: Some(0x1A),
+            cpuid_mod_id: Some(0x50),
+            reported_tcb: TcbVersion::new(Some(5), None, 1, 8, None),
+            chip_id: {
+                let mut chip_id = [0u8; 64];
+                chip_id[..8].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+                chip_id
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_processor_generation_from_cpuid() {
+        // The ends of the two model ranges of Venice
+        for model in [0x50, 0x5F, 0xC0, 0xCF] {
+            assert_eq!(
+                processor_generation_from_cpuid(Some(0x1A), Some(model)).unwrap(),
+                ProcessorGeneration::Venice
+            );
+        }
+
+        // The models right outside of them
+        for model in [0x4F, 0x60, 0xBF, 0xD0] {
+            processor_generation_from_cpuid(Some(0x1A), Some(model)).unwrap_err();
+        }
+        processor_generation_from_cpuid(Some(0x1B), Some(0x50)).unwrap_err();
+        processor_generation_from_cpuid(None, Some(0x50)).unwrap_err();
+        processor_generation_from_cpuid(Some(0x1A), None).unwrap_err();
+
+        assert_eq!(
+            get_processor_generation(&venice_report()).unwrap(),
+            ProcessorGeneration::Venice
+        );
+    }
+
+    #[test]
+    fn test_kds_vcek_tcb_params() {
+        let pre_venice = TcbVersion::new(None, Some(2), 0, 6, Some(21));
+        let venice = TcbVersion::new(Some(5), None, 1, 8, None);
+
+        assert_eq!(
+            kds_vcek_tcb_params(&ProcessorGeneration::Milan, &pre_venice).unwrap(),
+            "blSPL=02&teeSPL=00&snpSPL=06&ucodeSPL=21"
+        );
+        assert_eq!(
+            kds_vcek_tcb_params(&ProcessorGeneration::Venice, &venice).unwrap(),
+            "fmcSPL=05&teeSPL=01&snpSPL=08"
+        );
+
+        // Missing mandatory TCB components are rejected
+        kds_vcek_tcb_params(&ProcessorGeneration::Venice, &pre_venice).unwrap_err();
+        kds_vcek_tcb_params(&ProcessorGeneration::Milan, &venice).unwrap_err();
+    }
+
+    #[test]
+    fn test_venice_hw_id_is_8_bytes() {
+        let snp = Snp::default();
+        let report = venice_report();
+        assert_eq!(
+            snp.parse_hw_id_from_vcek(report, ProcessorGeneration::Venice),
+            "1122334455667788"
+        );
+    }
+
+    #[test]
+    fn check_venice_certificates() {
+        let VendorCertificates { ask, ark, asvk } =
+            CERT_CHAINS.get(&ProcessorGeneration::Venice).unwrap();
+        assert_eq!(get_common_name(ark.into()).unwrap(), "ARK-Venice");
+        assert_eq!(get_common_name(ask.into()).unwrap(), "SEV-Venice");
+        // AMD KDS does not publish a Venice VLEK chain yet
+        assert!(asvk.is_none());
+
+        // The ARK is the root of trust of all Venice reports, so changing it has
+        // to be deliberate. This is its fingerprint as served by AMD KDS at
+        // https://kdsintf.amd.com/vcek/v1/Venice/cert_chain
+        let ark_x509: &X509 = ark.into();
+        let fingerprint = ark_x509
+            .digest(openssl::hash::MessageDigest::sha256())
+            .unwrap();
+        assert_eq!(
+            hex::encode(fingerprint),
+            "46ef2eb7664175c7e9d3923ea0d275e572366d755556a30e229634592dce5903"
+        );
+
+        (ark, ark)
+            .verify()
+            .context("Invalid ARK Signature")
+            .unwrap();
+
+        (ark, ask)
+            .verify()
+            .context("Invalid ASK Signature")
+            .unwrap();
+    }
+
+    #[test]
+    fn test_venice_parsed_claims() {
+        use sev::firmware::host::EtcbVersion;
+
+        // The three extended TCB versions differ, so that they can't be mixed up
+        let etcb = |arg: u8| EtcbVersion {
+            arg,
+            dpe_driver: 1,
+            fhp_driver: 2,
+            asp_os_driver: 3,
+            soc_driver: 4,
+            microcode: 5,
+            tmpm: 6,
+            pre_esid: 7,
+            boot_driver: 8,
+            had_driver: 9,
+            art_rt: 10,
+            art_fmc: 11,
+            mp1: 12,
+            ip_key_manager: 13,
+        };
+        let report = AttestationReport {
+            current_etcb: Some(etcb(20)),
+            launch_etcb: Some(etcb(21)),
+            committed_etcb: Some(etcb(22)),
+            ..venice_report()
+        };
+
+        let claims = parse_tee_evidence(&report);
+
+        // Venice reports neither a boot loader nor a microcode SVN
+        assert!(claims["reported_tcb_bootloader"].is_null());
+        assert!(claims["reported_tcb_microcode"].is_null());
+        assert_eq!(claims["reported_tcb_fmc"], 5);
+        assert_eq!(claims["reported_tcb_tee"], 1);
+        assert_eq!(claims["reported_tcb_snp"], 8);
+
+        for (claim, arg) in [
+            ("current_etcb", 20),
+            ("launch_etcb", 21),
+            ("committed_etcb", 22),
+        ] {
+            assert_eq!(
+                claims[claim],
+                json!({
+                    "arg": arg,
+                    "dpe_driver": 1,
+                    "fhp_driver": 2,
+                    "asp_os_driver": 3,
+                    "soc_driver": 4,
+                    "microcode": 5,
+                    "tmpm": 6,
+                    "pre_esid": 7,
+                    "boot_driver": 8,
+                    "had_driver": 9,
+                    "art_rt": 10,
+                    "art_fmc": 11,
+                    "mp1": 12,
+                    "ip_key_manager": 13,
+                }),
+                "{claim}"
+            );
+        }
+    }
+
+    /// Builds a stand-in for a VCEK that only carries the SPL extensions
+    /// `verify_report_tcb` looks at. The certificate is signed with an
+    /// ephemeral key and is not part of any chain.
+    fn vcek_with_spls(bl: u8, tee: u8, snp: u8, ucode: u8, fmc: u8) -> Certificate {
+        use openssl::{
+            asn1::{Asn1Object, Asn1OctetString, Asn1Time},
+            bn::BigNum,
+            ec::{EcGroup, EcKey},
+            hash::MessageDigest,
+            pkey::PKey,
+            x509::{X509Builder, X509Extension, X509NameBuilder},
+        };
+
+        let group = EcGroup::from_curve_name(Nid::SECP384R1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_nid(Nid::COMMONNAME, "SEV-VCEK")
+            .unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        builder
+            .set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
+            .unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        builder.set_pubkey(&key).unwrap();
+
+        for (oid, spl) in [
+            (LOADER_SPL_OID, bl),
+            (TEE_SPL_OID, tee),
+            (SNP_SPL_OID, snp),
+            (UCODE_SPL_OID, ucode),
+            (FMC_SPL_OID, fmc),
+        ] {
+            // The extension value is a DER encoded INTEGER
+            let value = Asn1OctetString::new_from_bytes(&[0x02, 0x01, spl]).unwrap();
+            let oid = Asn1Object::from_str(&oid.to_string()).unwrap();
+            builder
+                .append_extension(X509Extension::new_from_der(&oid, false, &value).unwrap())
+                .unwrap();
+        }
+
+        builder.sign(&key, MessageDigest::sha384()).unwrap();
+        Certificate::from(builder.build())
+    }
+
+    #[test]
+    fn test_verify_report_tcb_venice() {
+        // FMC 5, TEE 1, SNP 8, and neither boot loader nor microcode
+        let report = venice_report();
+
+        // The VCEK of a Venice processor carries a boot loader and a microcode
+        // SPL as well. The report doesn't, so they must not be compared.
+        for (bl, ucode) in [(0, 0), (7, 9)] {
+            let vcek = vcek_with_spls(bl, 1, 8, ucode, 5);
+            verify_report_tcb(&report, vcek, ProcessorGeneration::Venice).unwrap();
+        }
+
+        for (vcek, error) in [
+            (vcek_with_spls(0, 1, 8, 0, 6), "FMC version mismatch"),
+            (vcek_with_spls(0, 2, 8, 0, 5), "TEE version mismatch"),
+            (vcek_with_spls(0, 1, 9, 0, 5), "SNP version mismatch"),
+        ] {
+            let err = verify_report_tcb(&report, vcek, ProcessorGeneration::Venice).unwrap_err();
+            assert_eq!(err.to_string(), error);
+        }
+
+        // The FMC is mandatory on Venice
+        let mut report = report;
+        report.reported_tcb.fmc = None;
+        let vcek = vcek_with_spls(0, 1, 8, 0, 5);
+        let err = verify_report_tcb(&report, vcek, ProcessorGeneration::Venice).unwrap_err();
+        assert_eq!(err.to_string(), "Report TCB is missing the FMC version");
+    }
+
+    #[tokio::test]
+    async fn test_evaluate_report_version() {
+        // The evidence has no cert chain, so that the VCEK is looked up in an
+        // empty offline store. Reaching that lookup means that the version and
+        // the processor model of the report were accepted.
+        let store = tempfile::TempDir::new().unwrap();
+        let snp = Snp::new(Some(SnpVerifierConfig {
+            vcek_sources: vec![VCEKSource::OfflineStore {
+                path: Some(store.path().to_str().unwrap().to_string()),
+            }],
+        }))
+        .await
+        .unwrap();
+
+        // (version, expected error) of a Venice report
+        for (version, error) in [
+            (6, "Failed to fetch VCEK"),
+            (7, "Unexpected attestation report version"),
+        ] {
+            let mut evidence: serde_json::Value = serde_json::from_slice(DYNAMIC_EVIDENCE).unwrap();
+            evidence["cert_chain"] = serde_json::Value::Null;
+            evidence["attestation_report"]["version"] = json!(version);
+            evidence["attestation_report"]["cpuid_fam_id"] = json!(0x1A);
+            evidence["attestation_report"]["cpuid_mod_id"] = json!(0x50);
+
+            let err = snp
+                .evaluate(
+                    evidence,
+                    &ReportData::NotProvided,
+                    &InitDataHash::NotProvided,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains(error),
+                "version {version}: {err:#}"
+            );
+        }
+    }
+
+    /// The evidence is JSON, but the signature only covers the fields the report
+    /// encodes for its processor generation. The claims must not carry the others.
+    #[tokio::test]
+    async fn test_evaluate_claims_from_signed_fields_only() {
+        let mut evidence: serde_json::Value = serde_json::from_slice(DYNAMIC_EVIDENCE).unwrap();
+
+        // Genoa reports neither an FMC SVN nor the extended TCB versions
+        let report = &mut evidence["attestation_report"];
+        report["reported_tcb"]["fmc"] = json!(9);
+        for etcb in ["current_etcb", "launch_etcb", "committed_etcb"] {
+            report[etcb] = json!({
+                "arg": 1,
+                "dpe_driver": 2,
+                "fhp_driver": 3,
+                "asp_os_driver": 4,
+                "soc_driver": 5,
+                "microcode": 6,
+                "tmpm": 7,
+                "pre_esid": 8,
+                "boot_driver": 9,
+                "had_driver": 10,
+                "art_rt": 11,
+                "art_fmc": 12,
+                "mp1": 13,
+                "ip_key_manager": 14,
+            });
+        }
+
+        // The signature is still valid, as none of these fields is signed...
+        let claims = Snp::default()
+            .evaluate(
+                evidence,
+                &ReportData::NotProvided,
+                &InitDataHash::NotProvided,
+            )
+            .await
+            .unwrap();
+        let (claims, tee_class) = claims.into_iter().next().unwrap();
+        assert_eq!(tee_class, "cpu");
+
+        // ...so none of them may be claimed, and the signed TCB is claimed as it is.
+        assert!(claims["reported_tcb_fmc"].is_null());
+        for etcb in ["current_etcb", "launch_etcb", "committed_etcb"] {
+            assert!(claims[etcb].is_null(), "{etcb} is not signed");
+        }
+        assert_eq!(claims["reported_tcb_bootloader"], 10);
+        assert_eq!(claims["reported_tcb_microcode"], 25);
+        assert_eq!(claims["reported_tcb_snp"], 23);
+        assert_eq!(claims["reported_tcb_tee"], 0);
+    }
+
+    #[test]
+    fn test_signed_report() {
+        use sev::firmware::host::EtcbVersion;
+
+        // A genuine report is not changed
+        let SnpEvidence {
+            attestation_report: genoa,
+            ..
+        } = serde_json::from_slice(DYNAMIC_EVIDENCE).unwrap();
+        assert_eq!(signed_report(&genoa).unwrap(), genoa);
+
+        // Venice signs the FMC, TEE and SNP SVNs of the TCB, and the extended
+        // TCB versions
+        let tcb = TcbVersion::new(Some(5), None, 1, 8, None);
+        let etcb = Some(EtcbVersion {
+            ip_key_manager: 13,
+            ..Default::default()
+        });
+        let venice = signed_report(&AttestationReport {
+            current_tcb: tcb,
+            reported_tcb: tcb,
+            committed_tcb: tcb,
+            launch_tcb: tcb,
+            current_etcb: etcb,
+            launch_etcb: etcb,
+            committed_etcb: etcb,
+            ..venice_report()
+        })
+        .unwrap();
+        assert_eq!(signed_report(&venice).unwrap(), venice);
+        assert_eq!(venice.current_etcb, etcb);
+
+        // It signs neither a boot loader nor a microcode SVN
+        let tcb = TcbVersion::new(Some(5), Some(3), 1, 8, Some(15));
+        let report = AttestationReport {
+            current_tcb: tcb,
+            reported_tcb: tcb,
+            ..venice
+        };
+        assert_eq!(report.reported_tcb.bootloader, Some(3));
+        assert_eq!(signed_report(&report).unwrap(), venice);
     }
 
     #[test]
     fn check_milan_certificates() {
         let VendorCertificates { ask, ark, asvk } =
             CERT_CHAINS.get(&ProcessorGeneration::Milan).unwrap();
+        let asvk = asvk.as_ref().unwrap();
         assert_eq!(get_common_name(ark.into()).unwrap(), "ARK-Milan");
         assert_eq!(get_common_name(ask.into()).unwrap(), "SEV-Milan");
         assert_eq!(get_common_name(asvk.into()).unwrap(), "SEV-VLEK-Milan");
@@ -801,6 +1302,7 @@ mod tests {
     fn check_genoa_certificates() {
         let VendorCertificates { ask, ark, asvk } =
             CERT_CHAINS.get(&ProcessorGeneration::Genoa).unwrap();
+        let asvk = asvk.as_ref().unwrap();
         assert_eq!(get_common_name(ark.into()).unwrap(), "ARK-Genoa");
         assert_eq!(get_common_name(ask.into()).unwrap(), "SEV-Genoa");
         assert_eq!(get_common_name(asvk.into()).unwrap(), "SEV-VLEK-Genoa");
@@ -825,6 +1327,7 @@ mod tests {
     fn check_turin_certificates() {
         let VendorCertificates { ask, ark, asvk } =
             CERT_CHAINS.get(&ProcessorGeneration::Turin).unwrap();
+        let asvk = asvk.as_ref().unwrap();
         assert_eq!(get_common_name(ark.into()).unwrap(), "ARK-Turin");
         assert_eq!(get_common_name(ask.into()).unwrap(), "SEV-Turin");
         assert_eq!(get_common_name(asvk.into()).unwrap(), "SEV-VLEK-Turin");
@@ -937,7 +1440,7 @@ mod tests {
         let chain = Chain {
             ca: CaChain {
                 ark: ark.clone(),
-                ask: asvk.clone(),
+                ask: asvk.clone().unwrap(),
             },
             vek: vlek.clone(),
         };
@@ -957,7 +1460,7 @@ mod tests {
         let chain = Chain {
             ca: CaChain {
                 ark: ark.clone(),
-                ask: asvk.clone(),
+                ask: asvk.clone().unwrap(),
             },
             vek: vlek.clone(),
         };
@@ -974,7 +1477,7 @@ mod tests {
         let chain = Chain {
             ca: CaChain {
                 ark: ark.clone(),
-                ask: asvk.clone(),
+                ask: asvk.clone().unwrap(),
             },
             vek: vcek.clone(),
         };
@@ -1164,10 +1667,10 @@ mod tests {
         let mut report = AttestationReport::from_bytes(VLEK_REPORT).unwrap();
         report.launch_tcb = TcbVersion {
             fmc: None,
-            bootloader: 12,
+            bootloader: Some(12),
             tee: 0,
             snp: 28,
-            microcode: 28,
+            microcode: Some(28),
         };
         report.reported_tcb = TcbVersion {
             snp: 29,
