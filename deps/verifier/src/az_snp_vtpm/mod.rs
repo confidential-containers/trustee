@@ -11,8 +11,9 @@ use crate::snp::{
     CERT_CHAINS, HW_ID_OID, LOADER_SPL_OID, SNP_SPL_OID, TEE_SPL_OID, UCODE_SPL_OID,
     get_common_name, get_oid_int, get_oid_octets, get_processor_generation,
 };
+use crate::vtpm_eventlog::verify_eventlog;
 use crate::{InitDataHash, ReportData};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use az_snp_vtpm::certs::{AmdChain, Vcek};
 use az_snp_vtpm::hcl::HclReport;
@@ -21,7 +22,6 @@ use az_snp_vtpm::vtpm::QuoteError;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 pub(crate) use compat::TpmQuote;
-use eventlog::{CcEventLog, ReferenceMeasurement, ccel::tcg_enum::TcgAlgorithm};
 use openssl::hash::MessageDigest;
 use openssl::pkey::PKey;
 use openssl::sign::Verifier as OsslVerifier;
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use sev::parser::ByteParser;
 use std::collections::BTreeMap;
 use thiserror::Error;
-use tracing::{debug, instrument, warn};
+use tracing::{debug, instrument};
 use tss_esapi::interface_types::algorithm::HashingAlgorithm;
 use tss_esapi::structures::{Attest, AttestInfo};
 use tss_esapi::traits::UnMarshall;
@@ -42,32 +42,6 @@ const HCL_VMPL_VALUE: u32 = 0;
 const INITDATA_PCR: usize = 8;
 const SNP_REPORT_SIGNATURE_OFFSET: usize = 0x2a0; // 672 bytes
 const SHA256_LEN: usize = 32;
-
-/// vTPM DRTM measurement registers (PCR17-22, per the TCG PC Client
-/// Platform Firmware Profile). These reset to all-0xFF, not all-zero,
-/// before any event extends them -- unlike general-purpose registers
-/// (e.g. PCR23) AAEL events may target instead. See Table 7 of
-/// <https://trustedcomputinggroup.org/wp-content/uploads/PC-Client-Specific-Platform-TPM-Profile-for-TPM-2p0-v1p05p_r14_pub.pdf>.
-/// Azure's vTPM additionally rejects locality-0 extends on this range, so real
-/// AAEL events land elsewhere in practice -- see
-/// <https://github.com/confidential-containers/guest-components/pull/1605#issuecomment-5119810216>
-/// -- the eventlog records which register each event actually targeted, so
-/// the replay seeds per-register from this class rather than assuming a
-/// single fixed PCR/seed pair.
-const DRTM_PCR_MIN: u32 = 17;
-const DRTM_PCR_MAX: u32 = 22;
-const DRTM_SEED: [u8; 32] = [0xFF; 32];
-
-/// Seed to replay a register's AAEL events from: the DRTM reset value for
-/// DRTM PCRs, or empty (zero-fill, the `eventlog` crate's default) for any
-/// other register.
-fn initial_seed_for_pcr(index: u32) -> Vec<u8> {
-    if (DRTM_PCR_MIN..=DRTM_PCR_MAX).contains(&index) {
-        DRTM_SEED.to_vec()
-    } else {
-        Vec::new()
-    }
-}
 
 pub struct AzSnpVtpm;
 
@@ -139,55 +113,6 @@ pub(crate) fn extend_claim(claim: &mut TeeEvidenceParsedClaim, tpm_quote: &TpmQu
 fn extract_nonce(message: &[u8]) -> Result<Vec<u8>> {
     let attest = Attest::unmarshall(message).context("Failed to parse TPM quote message")?;
     Ok(attest.extra_data().to_vec())
-}
-
-/// Decode and verify the AAEL runtime eventlog against `tpm_quote` (if
-/// present) -- one register per distinct PCR index the log's events
-/// actually target, each seeded per `initial_seed_for_pcr`. Returns the
-/// parsed log on success, or `None` if the evidence carried no eventlog.
-///
-/// Shared by the `az-snp-vtpm` and `az-tdx-vtpm` verifiers: both back onto
-/// the same Azure vTPM, so the PCR/DRTM seeding semantics are identical.
-pub(crate) fn verify_eventlog(
-    cc_eventlog: Option<&str>,
-    tpm_quote: &TpmQuote,
-) -> Result<Option<CcEventLog>> {
-    let Some(el) = cc_eventlog.filter(|el| !el.is_empty()) else {
-        warn!("No AAEL eventlog included inside the az-snp-vtpm evidence, skipping replay.");
-        return Ok(None);
-    };
-
-    let ccel_data = STANDARD
-        .decode(el)
-        .context("Failed to base64-decode cc_eventlog")?;
-    let ccel = CcEventLog::try_from(ccel_data)
-        .map_err(|e| anyhow!("Failed to parse AAEL eventlog: {:?}", e))?;
-
-    let mut targeted_pcrs: Vec<u32> = ccel.log.iter().map(|entry| entry.index).collect();
-    targeted_pcrs.sort_unstable();
-    targeted_pcrs.dedup();
-
-    let compare_obj = targeted_pcrs
-        .iter()
-        .map(|&index| {
-            let reference = tpm_quote
-                .pcrs
-                .get(index as usize)
-                .with_context(|| format!("TPM quote does not contain PCR{index}"))?
-                .clone();
-            Ok(ReferenceMeasurement {
-                index,
-                algorithm: TcgAlgorithm::Sha256,
-                reference,
-                initial_value: initial_seed_for_pcr(index),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    ccel.replay_and_match(compare_obj)?;
-    debug!("AAEL eventlog replay succeeded for registers {targeted_pcrs:?}");
-
-    Ok(Some(ccel))
 }
 
 #[derive(Deserialize, Debug)]
@@ -297,7 +222,7 @@ impl Verifier for AzSnpVtpm {
 
         let mut claim = parse_tee_evidence_az(&snp_report);
         extend_claim(&mut claim, tpm_quote)?;
-        let ccel = verify_eventlog(evidence.cc_eventlog(), tpm_quote)?;
+        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
         Ok(vec![(claim, "cpu".to_string())])
@@ -482,6 +407,7 @@ pub(crate) fn parse_tee_evidence_az(report: &AttestationReport) -> TeeEvidencePa
 mod tests {
     use super::*;
     use crate::extend_eventlog_claim;
+    use crate::vtpm_eventlog::DRTM_SEED;
     use rstest::rstest;
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -851,7 +777,7 @@ mod tests {
     fn test_extend_eventlog_claim_none_is_noop() {
         let mut claim = json!({});
         let tpm_quote = load_tpm_quote();
-        let ccel = verify_eventlog(None, &tpm_quote).unwrap();
+        let ccel = verify_eventlog(None, &tpm_quote.pcrs).unwrap();
         assert!(ccel.is_none());
         extend_eventlog_claim(&mut claim, ccel).unwrap();
         assert!(claim.as_object().unwrap().is_empty());
@@ -900,7 +826,7 @@ mod tests {
         tpm_quote.pcrs[target_pcr as usize] = expected_pcr;
 
         let cc_eventlog = STANDARD.encode(ccel_bytes);
-        let result = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote);
+        let result = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote.pcrs);
         assert_eq!(result.is_ok(), expect_ok);
 
         if let Ok(ccel) = result {
@@ -938,7 +864,7 @@ mod tests {
 
         let cc_eventlog = STANDARD.encode(AAEL_MULTI_PCR17_PCR23);
         let mut claim = json!({});
-        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote).unwrap();
+        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote.pcrs).unwrap();
         extend_eventlog_claim(&mut claim, ccel).unwrap();
 
         let events = claim

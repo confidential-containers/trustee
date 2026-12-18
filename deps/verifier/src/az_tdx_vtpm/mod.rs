@@ -7,7 +7,7 @@ mod compat;
 
 use self::compat::Evidence;
 use super::az_snp_vtpm::{
-    TpmQuote, extend_claim, verify_eventlog, verify_init_data, verify_tpm_nonce, verify_tpm_pcrs,
+    TpmQuote, extend_claim, verify_init_data, verify_tpm_nonce, verify_tpm_pcrs,
     verify_tpm_signature, verify_user_data,
 };
 use super::intel_dcap::quote::{Quote as TdQuote, parse_quote};
@@ -17,6 +17,7 @@ use super::intel_dcap::{
 };
 use super::tdx::claims::generate_parsed_claim;
 use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use crate::vtpm_eventlog::verify_eventlog;
 use crate::{InitDataHash, ReportData};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -102,7 +103,7 @@ impl Verifier for AzTdxVtpm {
         extend_claim(&mut claim, &tpm_quote)?;
         extend_using_custom_claims(&mut claim, custom_claims)?;
 
-        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote)?;
+        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
         Ok(vec![(claim, "cpu".to_string())])

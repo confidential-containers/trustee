@@ -290,7 +290,7 @@ Generally, policies should be evaluated against the reported TCB.
 
 ## TPM
 
-- `tpm.init_data`: String (hex). SHA256 PCR[08] value (hex)
+- `tpm.init_data`: String (hex). SHA256 PCR[08] value (hex), or the initdata digest when it was checked against an `InitData` event in the eventlog
 - `tpm.report_data`: String (hex). nonce from quote (hex)
 - `tpm.pcr00` ... `tpm.pcr23`: String (hex). SHA256 PCR values (hex; index count depends on quote)
 - `tpm.ak_public`: String (Base64 Standard). AK (Attestation Key) public key in PEM format (base64-encoded DER)
