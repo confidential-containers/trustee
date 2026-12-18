@@ -279,14 +279,23 @@ not covered by TBS nor report_data_signature, thus not integrity-protected.
 - `snp.reported_tcb_microcode`: Reported microcode version
 - `snp.reported_tcb_snp`: Reported SVN of SNP Firmware
 - `snp.reported_tcb_tee`: Reported SVN of ASP OS
+- `snp.launch_tcb_bootloader`: SVN of ASP bootloader when the guest was launched
+- `snp.launch_tcb_microcode`: Microcode version when the guest was launched
+- `snp.launch_tcb_snp`: SVN of SNP Firmware when the guest was launched
+- `snp.launch_tcb_tee`: SVN of ASP OS when the guest was launched
+- `snp.signing_key`: Integer. Key that signed the report (`SIGNING_KEY` field): 0 = VCEK, 1 = VLEK (other values are defined by the SNP ABI)
+- `snp.author_key_en`: Whether the digest of an ID block author key is present in the report
 
-The claims map only includes the reported TCB version.
+The claims map includes the reported and the launch TCB versions.
 An SEV-SNP Attestation Report contains four sets of TCB version information.
 Often all four values are the same, but sometimes the reported TCB might lag
 behind the true firmware version. This is done to minimize churn of policies
 and certificates while the provider updates to provisional firmware.
-The actual firmware must always be newer than or equal to the reported TCB.
-Generally, policies should be evaluated against the reported TCB.
+
+The reported TCB corresponds to the VCEK (or VLEK) that signed the report.
+The true TCB of the guest may be newer than this. The launch TCB is the TCB at
+the time the guest was launched, and it does not change if the firmware is
+updated while the guest runs. Policies should check the launch TCB.
 
 ## TPM
 
