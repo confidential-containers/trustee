@@ -275,18 +275,62 @@ not covered by TBS nor report_data_signature, thus not integrity-protected.
 - `snp.policy_migrate_ma`: Whether migration agent can be connected to guest
 - `snp.policy_single_socket`: Whether guest can be activated only on one socket
 - `snp.policy_smt_allowed`: Whether guest can run on a system with SMT enabled
-- `snp.reported_tcb_bootloader`: Reported SVN of ASP bootloader
-- `snp.reported_tcb_microcode`: Reported microcode version
+- `snp.reported_tcb_bootloader`: Reported SVN of ASP bootloader (`null` on Venice)
+- `snp.reported_tcb_fmc`: Reported SVN of FMC (`null` before Turin)
+- `snp.reported_tcb_microcode`: Reported microcode version (`null` on Venice)
 - `snp.reported_tcb_snp`: Reported SVN of SNP Firmware
 - `snp.reported_tcb_tee`: Reported SVN of ASP OS
-- `snp.launch_tcb_bootloader`: SVN of ASP bootloader when the guest was launched
-- `snp.launch_tcb_microcode`: Microcode version when the guest was launched
+- `snp.launch_tcb_bootloader`: SVN of ASP bootloader when the guest was launched (`null` on Venice)
+- `snp.launch_tcb_microcode`: Microcode version when the guest was launched (`null` on Venice)
 - `snp.launch_tcb_snp`: SVN of SNP Firmware when the guest was launched
 - `snp.launch_tcb_tee`: SVN of ASP OS when the guest was launched
+- `snp.launch_tcb_fmc`: SVN of FMC when the guest was launched (`null` before Turin)
+- `snp.current_tcb_bootloader`, `snp.current_tcb_microcode`, `snp.current_tcb_snp`,
+  `snp.current_tcb_tee`, `snp.current_tcb_fmc`: SVNs of the TCB that the platform
+  is running now, with the same meaning as the matching `snp.reported_tcb_*` claims
+  (`bootloader` and `microcode` are `null` on Venice, `fmc` is `null` before Turin)
+- `snp.committed_tcb_bootloader`, `snp.committed_tcb_microcode`, `snp.committed_tcb_snp`,
+  `snp.committed_tcb_tee`, `snp.committed_tcb_fmc`: SVNs of the committed TCB, the
+  one the platform firmware has been committed to and can't be rolled back below
+  (`bootloader` and `microcode` are `null` on Venice, `fmc` is `null` before Turin)
+- `snp.launch_mit_vector`: Integer. Verified mitigation vector value of the platform
+  when the guest was launched (`null` for report versions before 5)
+- `snp.current_mit_vector`: Integer. Verified mitigation vector value of the platform
+  now (`null` for report versions before 5)
+- `snp.cpuid_fam_id`: Integer. CPUID family of the processor (combined Extended Family
+  ID and Family ID): 25 (0x19) for Milan and Genoa, 26 (0x1A) for Turin and Venice
+  (`null` for report version 2)
+- `snp.cpuid_mod_id`: Integer. CPUID model of the processor (combined Extended Model
+  and Model). Together with the family it tells the processor generation
+  (`null` for report version 2)
+- `snp.generation`: String. Processor generation, derived from the CPUID family and
+  model: `Milan`, `Genoa`, `Turin` or `Venice`
 - `snp.signing_key`: Integer. Key that signed the report (`SIGNING_KEY` field): 0 = VCEK, 1 = VLEK (other values are defined by the SNP ABI)
 - `snp.author_key_en`: Whether the digest of an ID block author key is present in the report
+- `snp.current_etcb`, `snp.launch_etcb`, `snp.committed_etcb`: Object. Extended
+  TCB (ETCB) version (`null` before Venice). The ETCB holds the CPU microcode and
+  the other firmware components that can affect the integrity of the guest, but not
+  the VCEK. `current_etcb` is the ETCB the platform is running, `launch_etcb` the one
+  when the guest was launched and `committed_etcb` the committed one. Each field is
+  a one-byte SVN:
+  - `arg`: SVN of the AMD Root Guest (ARG)
+  - `dpe_driver`: SVN of the DPE driver firmware
+  - `fhp_driver`: SVN of the FHP driver firmware
+  - `asp_os_driver`: SVN of the ASP OS driver firmware
+  - `soc_driver`: SVN of the SoC driver firmware
+  - `microcode`: Security patch level (SPL) of the CPU microcode, the lowest current
+    patch level of all cores
+  - `tmpm`: SVN of the TMPM firmware
+  - `pre_esid`: SVN of the PreEsid driver firmware
+  - `boot_driver`: SVN of the driver boot firmware
+  - `had_driver`: SVN of the High Availability and Debuggability (HAD) firmware
+  - `art_rt`: SVN of the AMD Root of Trust (ART) runtime
+  - `art_fmc`: SVN of the ART FMC
+  - `mp1`: SVN of the power management (MP1) firmware
+  - `ip_key_manager`: SVN of the IP Key Manager firmware
 
-The claims map includes the reported and the launch TCB versions.
+The claims map includes the reported, current, committed and launch TCB versions,
+and the extended TCB versions of Venice.
 An SEV-SNP Attestation Report contains four sets of TCB version information.
 Often all four values are the same, but sometimes the reported TCB might lag
 behind the true firmware version. This is done to minimize churn of policies
@@ -296,6 +340,18 @@ The reported TCB corresponds to the VCEK (or VLEK) that signed the report.
 The true TCB of the guest may be newer than this. The launch TCB is the TCB at
 the time the guest was launched, and it does not change if the firmware is
 updated while the guest runs. Policies should check the launch TCB.
+The current TCB is the one the platform runs now, and the committed TCB is the one
+the firmware can't be rolled back below.
+
+The claims are taken from the part of the report that is signed, so a field
+that a processor generation does not report is always `null`.
+
+The TCB version of Venice has neither a bootloader nor a microcode SVN, its
+firmware is identified by the FMC, SNP and TEE SVNs. The microcode SVN is part of
+the extended TCB (`snp.current_etcb.microcode`). The [default policy](../src/ear_token/ear_default_policy_cpu.rego)
+checks `snp.reported_tcb_fmc`, `snp.reported_tcb_snp` and `snp.reported_tcb_tee` of
+a Venice processor (`snp.generation` is `Venice`) against the reference values
+`snp_fmc`, `snp_snp_svn` and `snp_tee_svn`.
 
 ## TPM
 
