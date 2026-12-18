@@ -3268,18 +3268,18 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-auth"
-version = "1.18.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d563c7b987f40249c274a4e6a671661df6be2d084f08476dda2f0f931576cfcf"
+checksum = "1ef43ddb4282a429a9fc5b7da70f24448325577cc3e4c69a1e629c656178d9ea"
 dependencies = [
  "async-trait",
+ "base16ct 1.0.0",
  "base64 0.23.1",
  "bytes",
  "google-cloud-gax",
- "hex",
  "hmac 0.13.0",
  "http 1.5.0",
- "jiff 0.2.38",
+ "jiff 1.1.0",
  "reqwest 0.13.5",
  "rustc_version",
  "rustls",
@@ -3295,9 +3295,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-gax"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc64ee071c0d22cb68662b454f1bea5424506cafeaddc51260fbc585bac1d29d"
+checksum = "d302c5034590de1a471bc2b62983e58086321805eec9a11298206d73c66cecc2"
 dependencies = [
  "bytes",
  "futures",
@@ -3315,9 +3315,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-gax-internal"
-version = "0.7.21"
+version = "0.7.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ad2379de0de5562c27eb79acd9c36143719a9271191df5d0ac6eb162a1b9d7e"
+checksum = "4b3e0c5c7e3dd78ef342c5374adc74a381be2448c2026b15bc028198ef6088b7"
 dependencies = [
  "bytes",
  "futures",
@@ -3395,9 +3395,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-secretmanager-v1"
-version = "1.14.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d1ea99166ff8fd58e598dd300c9987617293f942cdfec3b84880e2c9ff74110"
+checksum = "6373a046c9b9d140f6fe90d33b58044cef05e6218947d7b87e15f4d8263a3e0e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3428,9 +3428,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-wkt"
-version = "1.10.0"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75baa147c141fa2b11047827e7ff4eea3a84ab00c3d2cf44fccd132b2ed326cf"
+checksum = "c37348f4c007108d36b3829e46d0fe167285bb92f59bb124fb66b22b8586f3bb"
 dependencies = [
  "base64 0.23.1",
  "bytes",
