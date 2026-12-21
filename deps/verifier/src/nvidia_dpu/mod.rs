@@ -83,7 +83,7 @@ fn verify_report_data_binding(
 
     let verifying_key = VerifyingKey::from(alias_pubkey);
     let signature = Signature::from_der(report_data_signature)
-        .or_else(|_| Signature::from_bytes(report_data_signature.into()))
+        .or_else(|_| Signature::from_slice(report_data_signature))
         .context("invalid signature format (tried DER and fixed-width r||s)")?;
 
     verifying_key

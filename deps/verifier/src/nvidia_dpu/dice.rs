@@ -13,7 +13,6 @@
 
 use anyhow::{Result, bail};
 use p384::PublicKey;
-use p384::elliptic_curve::sec1::FromEncodedPoint;
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::*;
 
@@ -168,11 +167,8 @@ pub struct DiceCertChain {
 pub(super) fn extract_p384_pubkey(cert: &X509Certificate) -> Result<PublicKey> {
     let spki = &cert.tbs_certificate.subject_pki;
     let key_bytes = spki.subject_public_key.data.as_ref();
-    let point = p384::EncodedPoint::from_bytes(key_bytes)
-        .map_err(|e| anyhow::anyhow!("Invalid SEC1 P-384 point in X.509: {}", e))?;
-    PublicKey::from_encoded_point(&point)
-        .into_option()
-        .ok_or_else(|| anyhow::anyhow!("Invalid P-384 public key in X.509 SubjectPublicKeyInfo"))
+    PublicKey::from_sec1_bytes(key_bytes)
+        .map_err(|e| anyhow::anyhow!("Invalid P-384 public key in X.509 SubjectPublicKeyInfo: {e}"))
 }
 
 /// Extracts Common Name from X.509 Subject.
