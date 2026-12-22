@@ -266,6 +266,7 @@ not covered by TBS nor report_data_signature, thus not integrity-protected.
 ## AMD SEV-SNP
 
 - `snp.chip_id`: Unique identifier for platform instance (field may be zero if masked)
+- `snp.host_data`: String (hex for 32 bytes). HOST_DATA from the report, set by the host at launch
 - `snp.measurement` Launch Digest covering initial guest memory
 - `snp.platform_smt_enabled`:  Whether Simultaneous Multithreading is enabled on the system
 - `snp.platform_tsme_enabled`: Whether Transparent SME is enabled on the system

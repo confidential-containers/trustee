@@ -661,6 +661,7 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
         "measurement": hex::encode(report.measurement),
         "report_data": hex::encode(report.report_data),
         "init_data": hex::encode(report.host_data),
+        "host_data": hex::encode(report.host_data),
 
         // platform identity
         "chip_id": hex::encode(report.chip_id),
@@ -1121,6 +1122,7 @@ mod tests {
             init_data.chars().all(|c| c.is_ascii_hexdigit()),
             "init_data should only contain hex digits"
         );
+        assert_eq!(claims["host_data"], init_data);
 
         // chip_id is 64 bytes -> 128 hex chars
         assert_eq!(chip_id.len(), 128, "chip_id should be 128 hex characters");
