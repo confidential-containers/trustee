@@ -1,4 +1,3 @@
-use crate::TeeEvidenceParsedClaim;
 use crate::intel_dcap::claims::prepare_custom_claims_map;
 use crate::intel_dcap::error::describe_error;
 use anyhow::{Context, anyhow, bail};
@@ -168,7 +167,7 @@ pub(crate) fn ecdsa_quote_verification(
 }
 
 pub(crate) fn extend_using_custom_claims(
-    claim: &mut TeeEvidenceParsedClaim,
+    claim: &mut serde_json::Value,
     custom: Map<String, Value>,
 ) -> anyhow::Result<()> {
     let Value::Object(map) = claim else {

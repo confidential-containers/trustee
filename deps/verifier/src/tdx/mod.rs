@@ -3,14 +3,14 @@ use eventlog::CcEventLog;
 use anyhow::anyhow;
 use tracing::{debug, error, info, instrument, warn};
 
-use crate::tdx::claims::generate_parsed_claim;
+use crate::{intel_dcap::extend_using_custom_claims, tdx::claims::generate_parsed_claim};
 
 use super::*;
 use crate::intel_dcap::{
     QcnlConfig,
     collateral::build_quote_collateral,
     collateral_service::CollateralService,
-    ecdsa_quote_verification, extend_using_custom_claims,
+    ecdsa_quote_verification,
     pck::parse_platform_info,
     quote::{Quote, parse_quote},
 };
@@ -50,12 +50,12 @@ impl Verifier for Tdx {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let tdx_evidence = serde_json::from_value::<TdxEvidence>(evidence)
             .context("Deserialize TDX Evidence failed.")?;
 
         let pcs = self.config.pcs()?;
-        let claims = verify_evidence(
+        let result = verify_evidence(
             expected_report_data,
             expected_init_data_hash,
             tdx_evidence,
@@ -64,7 +64,7 @@ impl Verifier for Tdx {
         .await
         .context("TDX Verifier")?;
 
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![result])
     }
 }
 
@@ -73,7 +73,7 @@ async fn verify_evidence(
     expected_init_data_hash: &InitDataHash<'_>,
     evidence: TdxEvidence,
     cs: &impl CollateralService,
-) -> Result<TeeEvidenceParsedClaim> {
+) -> Result<VerificationResult> {
     if evidence.quote.is_empty() {
         bail!("TDX Quote is empty.");
     }
@@ -103,13 +103,16 @@ async fn verify_evidence(
 
     info!("Quote DCAP check succeeded.");
 
-    if let ReportData::Value(expected_report_data) = expected_report_data {
-        debug!("Check the binding of REPORT_DATA.");
-        let expected_report_data = regularize_data(expected_report_data, 64, "REPORT_DATA", "TDX");
-        if expected_report_data != quote.report_data() {
-            bail!("REPORT_DATA is different from that in TDX Quote");
+    let report_data = match expected_report_data {
+        ReportData::Value(items) => {
+            let expected = regularize_data(items, 64, "REPORT_DATA", "TDX");
+            if expected != quote.report_data() {
+                bail!("REPORT_DATA is different from that in TDX Quote");
+            }
+            VerifiedData::Bound(hex::encode(quote.report_data()))
         }
-    }
+        ReportData::NotProvided => VerifiedData::NotProvided,
+    };
 
     let ccel = match &evidence.cc_eventlog {
         Some(el) if !el.is_empty() => {
@@ -130,18 +133,36 @@ async fn verify_evidence(
         quote.rtmr_2(),
         quote.rtmr_3(),
     ];
-    let ccel = ccel
+    let verified_ccel = ccel
+        .clone()
         .map(|ccel| VerifiedCcEventLog::verify(ccel, rtmrs))
         .transpose()?;
 
-    let init_data = verify_init_data(quote.mr_config_id(), ccel.as_ref(), expected_init_data_hash)?;
+    let init_data = verify_init_data(
+        quote.mr_config_id(),
+        verified_ccel.as_ref(),
+        expected_init_data_hash,
+    )?;
+
+    let eventlog = verified_ccel
+        .map(VerifiedCcEventLog::into_inner)
+        .map(|ccel| serde_json::to_value(ccel.log))
+        .transpose()
+        .context("Serialize CCEL to JSON failed")?;
 
     // Return Evidence parsed claim
-    let ccel = ccel.map(VerifiedCcEventLog::into_inner);
-    let mut claim = generate_parsed_claim(&quote, ccel, &init_data, &platform_info)?;
-    extend_using_custom_claims(&mut claim, custom_claims)?;
+    let mut claims = generate_parsed_claim(&quote, &platform_info)?;
+    extend_using_custom_claims(&mut claims, custom_claims)?;
 
-    Ok(claim)
+    let res = VerificationResult {
+        claims,
+        eventlog,
+        init_data,
+        report_data,
+        tee_class: "cpu".into(),
+    };
+
+    Ok(res)
 }
 
 /// Index of RTMR3 in the CC eventlog, where AA records runtime events.
@@ -149,6 +170,7 @@ const RTMR3_INDEX: u32 = 4;
 
 const COCO_EVENT_DOMAIN: &str = "github.com/confidential-containers";
 
+// TODO: combine with tpm_eventlog logic.
 mod verified_ccel {
     use anyhow::Result;
     use eventlog::{CcEventLog, EventlogEntry, ReferenceMeasurement, ccel::tcg_enum::TcgAlgorithm};
@@ -193,15 +215,16 @@ use verified_ccel::VerifiedCcEventLog;
 /// could not set it (e.g. on some CSPs), so the initdata must be bound by exactly one `InitData`
 /// event in RTMR3 instead.
 ///
-/// Returns the value for the `init_data` claim: MRCONFIGID, or, when an `InitData` event bound
-/// the initdata, its digest zero-padded or truncated to 48 bytes, the size of MRCONFIGID.
+/// Returns [`VerifiedData::NotProvided`] if no digest was supplied.
+/// Otherwise, [`VerifiedData::Bound`] contains the hex-encoded MRCONFIGID
+/// or the verified digest from an `InitData` event in [`COCO_EVENT_DOMAIN`].
 fn verify_init_data(
     mr_config_id: &[u8],
     ccel: Option<&VerifiedCcEventLog>,
     expected_init_data_hash: &InitDataHash,
-) -> Result<Vec<u8>> {
+) -> Result<VerifiedData> {
     let InitDataHash::Value(expected) = expected_init_data_hash else {
-        return Ok(mr_config_id.to_vec());
+        return Ok(VerifiedData::NotProvided);
     };
 
     if mr_config_id.iter().any(|b| *b != 0) {
@@ -216,14 +239,15 @@ fn verify_init_data(
             bail!("MRCONFIGID is different from that in TDX Quote");
         }
         info!("MRCONFIGID check succeeded.");
-        return Ok(expected);
+        return Ok(VerifiedData::Bound(hex::encode(mr_config_id)));
     }
 
     debug!("MRCONFIGID is not set, check the InitData event in RTMR3.");
     let ccel = ccel.context("MRCONFIGID is not set and no eventlog binds the initdata")?;
     check_init_data_event(ccel, RTMR3_INDEX, expected)?;
     info!("InitData event check succeeded.");
-    Ok(regularize_data(expected, 48, "InitData digest", "TDX"))
+
+    Ok(VerifiedData::Bound(hex::encode(expected)))
 }
 
 /// Require exactly one CoCo `InitData` event in the given register, whose digest matches
@@ -273,24 +297,20 @@ fn check_init_data_event(ccel: &VerifiedCcEventLog, index: u32, expected: &[u8])
 
 #[cfg(test)]
 mod tests {
-    use crate::intel_dcap::quote::parse_quote;
-    use crate::tdx::claims::generate_parsed_claim;
-    use eventlog::CcEventLog;
     use std::fs;
+
+    use super::{generate_parsed_claim, parse_quote};
 
     #[test]
     fn test_generate_parsed_claim() {
         use crate::intel_dcap::pck::parse_platform_info;
 
-        let ccel_bin = fs::read("./test_data/CCEL_data").unwrap();
-        let ccel = CcEventLog::try_from(ccel_bin).unwrap();
         let quote_bin = fs::read("./test_data/tdx_quote_4.dat").unwrap();
         let quote = parse_quote(&quote_bin).unwrap();
         let platform_info =
             parse_platform_info(quote.cert_data().qe_certification_data.certificates).unwrap();
 
-        let parsed_claim =
-            generate_parsed_claim(&quote, Some(ccel), quote.mr_config_id(), &platform_info);
+        let parsed_claim = generate_parsed_claim(&quote, &platform_info);
         assert!(parsed_claim.is_ok());
 
         let _ = fs::write(
@@ -345,7 +365,11 @@ mod tests {
             (CcEventLog::try_from(log).unwrap(), rtmr3)
         }
 
-        fn verify(mr_config_id: &[u8], ccel: Option<&CcEventLog>, rtmr3: &[u8]) -> Result<Vec<u8>> {
+        fn verify(
+            mr_config_id: &[u8],
+            ccel: Option<&CcEventLog>,
+            rtmr3: &[u8],
+        ) -> Result<VerifiedData> {
             let ccel = ccel
                 .cloned()
                 .map(|ccel| VerifiedCcEventLog::verify(ccel, [&ZERO, &ZERO, &ZERO, rtmr3]))
@@ -357,7 +381,8 @@ mod tests {
         fn accepts_one_matching_event_when_mrconfigid_is_unset() {
             let pull = r#"github.com/confidential-containers PullImage {"image":"busybox"}"#;
             let (ccel, rtmr3) = eventlog(&[init_data_event(&INITDATA), pull.into()]);
-            assert_eq!(verify(&ZERO, Some(&ccel), &rtmr3).unwrap(), INITDATA);
+            let bound = verify(&ZERO, Some(&ccel), &rtmr3).unwrap();
+            assert_eq!(bound, VerifiedData::Bound(hex::encode(INITDATA)));
         }
 
         #[test]
@@ -410,13 +435,10 @@ mod tests {
         fn a_set_mrconfigid_never_falls_back_to_the_event() {
             let (ccel, rtmr3) = eventlog(&[init_data_event(&INITDATA)]);
             assert!(verify(&[9; 48], Some(&ccel), &rtmr3).is_err());
-            assert_eq!(verify(&INITDATA, Some(&ccel), &rtmr3).unwrap(), INITDATA);
-        }
-
-        #[test]
-        fn returns_mrconfigid_when_there_is_no_initdata_to_check() {
-            let init_data = verify_init_data(&[9; 48], None, &InitDataHash::NotProvided).unwrap();
-            assert_eq!(init_data, [9; 48]);
+            assert_eq!(
+                verify(&INITDATA, Some(&ccel), &rtmr3).unwrap(),
+                VerifiedData::Bound(hex::encode(INITDATA))
+            );
         }
     }
 }
