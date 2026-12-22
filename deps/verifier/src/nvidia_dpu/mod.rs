@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_with::{base64::Base64, serde_as};
 use tracing::{debug, info};
 
-use crate::{InitDataHash, ReportData, TeeEvidenceParsedClaim};
+use crate::{InitDataHash, ReportData, VerificationResult, VerifiedData};
 
 /// TEE class identifier for NVIDIA DPU DICE attestation.
 pub const TEE_CLASS_NVIDIA_DPU: &str = "nvidia-dpu";
@@ -100,7 +100,7 @@ impl crate::Verifier for NvidiaDpuVerifier {
         evidence: crate::TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, String)>> {
+    ) -> Result<Vec<VerificationResult>> {
         info!("Initializing NVIDIA DPU DICE verifier");
         debug!("NVIDIA DPU verifier: evaluating DICE evidence");
 
@@ -132,13 +132,17 @@ impl crate::Verifier for NvidiaDpuVerifier {
         let report = self.generate_report(&chain);
 
         // (5) Enforce report_data binding via alias-key signature verification.
-        if let ReportData::Value(expected) = expected_report_data {
-            verify_report_data_binding(
-                &chain.alias_cert.public_key,
-                &device.report_data_signature,
-                expected,
-            )?;
-        }
+        let report_data = match expected_report_data {
+            ReportData::Value(expected) => {
+                verify_report_data_binding(
+                    &chain.alias_cert.public_key,
+                    &device.report_data_signature,
+                    expected,
+                )?;
+                VerifiedData::Bound(hex::encode(expected))
+            }
+            ReportData::NotProvided => VerifiedData::NotProvided,
+        };
 
         // (6) init_data is not supported for single-chain DICE.
         if let InitDataHash::Value(_expected) = expected_init_data_hash {
@@ -151,11 +155,17 @@ impl crate::Verifier for NvidiaDpuVerifier {
         // Inject the Trustee-issued challenge nonce (verified via alias-key signature
         // binding in step 5) as session_nonce claim — enables policy engines to
         // correlate attestation sessions.
-        if let ReportData::Value(expected) = expected_report_data {
-            claims["session_nonce"] = serde_json::Value::String(hex::encode(expected));
+        if let VerifiedData::Bound(nonce) = &report_data {
+            claims["session_nonce"] = serde_json::Value::String(nonce.clone());
         }
 
         info!("NVIDIA DPU verifier: evidence verified successfully");
-        Ok(vec![(claims, TEE_CLASS_NVIDIA_DPU.to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            eventlog: None,
+            init_data: expected_init_data_hash.unsupported(),
+            report_data,
+            tee_class: TEE_CLASS_NVIDIA_DPU.to_string(),
+        }])
     }
 }
