@@ -299,7 +299,35 @@ fn check_init_data_event(ccel: &VerifiedCcEventLog, index: u32, expected: &[u8])
 mod tests {
     use std::fs;
 
-    use super::{generate_parsed_claim, parse_quote};
+    use rstest::rstest;
+
+    use super::{CcEventLog, generate_parsed_claim, parse_quote};
+
+    #[rstest]
+    #[case::positive(
+        "test_data/tdx_quote_7.dat.bin",
+        "test_data/CCEL.tdx.binding.bin",
+        true
+    )]
+    #[case::negative("test_data/tdx_quote_5.dat", "test_data/CCEL_data_ovmf", false)]
+    fn ccel_matches_quote_rtmrs(
+        #[case] quote_path: &str,
+        #[case] ccel_path: &str,
+        #[case] expected: bool,
+    ) {
+        use crate::tdx::VerifiedCcEventLog;
+
+        let quote_bin = fs::read(quote_path).unwrap();
+        let quote = parse_quote(&quote_bin).unwrap();
+        let ccel = CcEventLog::try_from(fs::read(ccel_path).unwrap()).unwrap();
+        let rtmrs = [
+            quote.rtmr_0(),
+            quote.rtmr_1(),
+            quote.rtmr_2(),
+            quote.rtmr_3(),
+        ];
+        assert_eq!(VerifiedCcEventLog::verify(ccel, rtmrs).is_ok(), expected);
+    }
 
     #[test]
     fn test_generate_parsed_claim() {
