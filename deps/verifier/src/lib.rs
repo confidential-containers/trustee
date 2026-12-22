@@ -5,7 +5,7 @@ use anyhow::*;
 use async_trait::async_trait;
 use kbs_types::Tee;
 use key_value_storage::StorageProvider;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 pub mod sample;
@@ -220,7 +220,21 @@ pub async fn to_verifier(
     }
 }
 
-pub type TeeEvidenceParsedClaim = serde_json::Value;
+/// The outcome of checking expected data against its binding in verified evidence.
+/// A binding mismatch will be an error from [`Verifier::evaluate`].
+#[derive(Debug, Serialize, Eq, PartialEq)]
+pub enum VerifiedData {
+    /// The binding was verified. The value is the hex-encoded contents of
+    /// the corresponding evidence field or the digest from an `InitData` event.
+    Bound(String),
+
+    /// Expected data was provided, but the verifier does not support checking
+    /// this binding for the given evidence.
+    Unsupported,
+
+    /// No expected data was provided, so no binding check was requested.
+    NotProvided,
+}
 
 /// Opaque, TEE-specific evidence produced by an attester and consumed by the
 /// matching [`Verifier`].
@@ -249,28 +263,6 @@ pub type TeeEvidenceParsedClaim = serde_json::Value;
 pub type TeeEvidence = serde_json::Value;
 pub type TeeClass = String;
 
-/// Insert a verified eventlog as a `uefi_event_logs` claim -- a no-op if
-/// `ccel` is `None`.
-#[cfg(any(feature = "az-snp-vtpm-verifier", feature = "tpm-verifier"))]
-pub(crate) fn extend_eventlog_claim(
-    claim: &mut TeeEvidenceParsedClaim,
-    ccel: Option<eventlog::CcEventLog>,
-) -> Result<()> {
-    let Some(ccel) = ccel else {
-        return Ok(());
-    };
-
-    let serde_json::Value::Object(map) = claim else {
-        bail!("failed to extend the claim, not an object");
-    };
-    map.insert(
-        "uefi_event_logs".to_string(),
-        serde_json::to_value(ccel.log)?,
-    );
-
-    Ok(())
-}
-
 pub enum ReportData<'a> {
     Value(&'a [u8]),
     NotProvided,
@@ -279,6 +271,16 @@ pub enum ReportData<'a> {
 pub enum InitDataHash<'a> {
     Value(&'a [u8]),
     NotProvided,
+}
+
+impl InitDataHash<'_> {
+    /// Record that this verifier cannot check an init data binding.
+    fn unsupported(&self) -> VerifiedData {
+        match self {
+            Self::Value(_) => VerifiedData::Unsupported,
+            Self::NotProvided => VerifiedData::NotProvided,
+        }
+    }
 }
 
 /// Trait for converting types to hex strings
@@ -293,6 +295,15 @@ impl ToHex for ReportData<'_> {
             ReportData::NotProvided => String::new(),
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct VerificationResult {
+    pub claims: serde_json::Value,
+    pub eventlog: Option<serde_json::Value>,
+    pub init_data: VerifiedData,
+    pub report_data: VerifiedData,
+    pub tee_class: TeeClass,
 }
 
 #[async_trait]
@@ -324,16 +335,14 @@ pub trait Verifier {
     /// Typical `init_data_hash` is `HOSTDATA` for SNP.
     ///
     ///
-    /// There will be two claims by default regardless of architectures:
-    /// - `init_data_hash`: init data hash of the evidence
-    /// - `report_data`: report data of the evidence
-    /// TODO: See https://github.com/confidential-containers/trustee/issues/228
+    /// Each result records the binding status and any verified values in
+    /// [`VerificationResult::init_data`] and [`VerificationResult::report_data`].
     async fn evaluate(
         &self,
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>>;
+    ) -> Result<Vec<VerificationResult>>;
 
     /// Generate the supplemental challenge
     ///
