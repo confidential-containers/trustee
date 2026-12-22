@@ -63,35 +63,62 @@ pub enum CertError {
     Anyhow(#[from] anyhow::Error),
 }
 
-pub(crate) fn extend_claim(claim: &mut TeeEvidenceParsedClaim, tpm_quote: &TpmQuote) -> Result<()> {
-    let attest = Attest::unmarshall(&tpm_quote.message).context("Failed to parse TPM message")?;
-    let AttestInfo::Quote { info } = attest.attested() else {
-        bail!("TPM attestation is not a quote");
-    };
+/// The PCR values of a quote by PCR index, built from the quote's PCR selection.
+pub(crate) struct PcrMap<'a>(BTreeMap<usize, &'a [u8; 32]>);
 
-    let [pcr_selection] = info.pcr_selection().get_selections() else {
-        bail!("TPM quote should have 1 PCR bank selection");
-    };
+impl<'a> PcrMap<'a> {
+    pub(crate) fn new(tpm_quote: &'a TpmQuote) -> Result<Self> {
+        let attest =
+            Attest::unmarshall(&tpm_quote.message).context("Failed to parse TPM message")?;
+        let AttestInfo::Quote { info } = attest.attested() else {
+            bail!("TPM attestation is not a quote");
+        };
 
-    if pcr_selection.hashing_algorithm() != HashingAlgorithm::Sha256 {
-        bail!("TPM quote has unexpected hashing algorithm");
+        let [pcr_selection] = info.pcr_selection().get_selections() else {
+            bail!("TPM quote should have 1 PCR bank selection");
+        };
+
+        if pcr_selection.hashing_algorithm() != HashingAlgorithm::Sha256 {
+            bail!("TPM quote has unexpected hashing algorithm");
+        }
+
+        // Map the PCR selection's bitmask to a vector of PCR indices (0-23) that are selected.
+        let pcr_slots: Vec<usize> = pcr_selection
+            .selected()
+            .iter()
+            .map(|&slot| (slot as u32).trailing_zeros() as usize)
+            .collect();
+
+        pcr_slots
+            .into_iter()
+            .zip(tpm_quote.pcrs.iter())
+            .map(|(slot, value)| {
+                let value = value
+                    .as_slice()
+                    .try_into()
+                    .context("Invalid PCR length, expected 32 bytes")?;
+                Ok((slot, value))
+            })
+            .collect::<Result<_>>()
+            .map(Self)
     }
 
-    // Map the PCR selection's bitmask to a vector of PCR indices (0-23) that are selected.
-    let pcr_slots: Vec<usize> = pcr_selection
-        .selected()
-        .iter()
-        .map(|&slot| (slot as u32).trailing_zeros() as usize)
-        .collect();
+    fn get(&self, index: usize) -> Option<&'a [u8; 32]> {
+        self.0.get(&index).copied()
+    }
 
-    let pcr_map: BTreeMap<usize, &[u8]> = pcr_slots
-        .into_iter()
-        .zip(tpm_quote.pcrs.iter())
-        .map(|(slot, value)| (slot, value.as_slice()))
-        .collect();
+    fn iter(&self) -> impl Iterator<Item = (usize, &'a [u8; 32])> {
+        self.0.iter().map(|(index, value)| (*index, *value))
+    }
+}
 
+pub(crate) fn extend_claim(
+    claim: &mut TeeEvidenceParsedClaim,
+    tpm_quote: &TpmQuote,
+    pcrs: &PcrMap,
+) -> Result<()> {
     let mut tpm_values = serde_json::Map::new();
-    for (slot, value) in pcr_map.iter() {
+    for (slot, value) in pcrs.iter() {
         tpm_values.insert(format!("pcr{:02}", slot), Value::String(hex::encode(value)));
     }
 
@@ -101,7 +128,7 @@ pub(crate) fn extend_claim(claim: &mut TeeEvidenceParsedClaim, tpm_quote: &TpmQu
 
     map.insert("tpm".to_string(), Value::Object(tpm_values));
 
-    if let Some(pcr) = pcr_map.get(&INITDATA_PCR) {
+    if let Some(pcr) = pcrs.get(INITDATA_PCR) {
         map.insert("init_data".into(), Value::String(hex::encode(pcr)));
     }
 
@@ -216,29 +243,16 @@ impl Verifier for AzSnpVtpm {
 
         verify_snp_report(&snp_report, &vcek)?;
 
-        let pcrs = get_pcrs(tpm_quote)?;
-        let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        verify_init_data(expected_init_data_hash, &pcr_refs)?;
+        let pcrs = PcrMap::new(tpm_quote)?;
+        verify_init_data(expected_init_data_hash, &pcrs)?;
 
         let mut claim = parse_tee_evidence_az(&snp_report);
-        extend_claim(&mut claim, tpm_quote)?;
+        extend_claim(&mut claim, tpm_quote, &pcrs)?;
         let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
         Ok(vec![(claim, "cpu".to_string())])
     }
-}
-
-fn get_pcrs(tpm_quote: &TpmQuote) -> Result<Vec<[u8; 32]>> {
-    tpm_quote
-        .pcrs
-        .iter()
-        .map(|p| {
-            p.as_slice()
-                .try_into()
-                .context("Invalid PCR length, expected 32 bytes")
-        })
-        .collect()
 }
 
 pub(crate) fn verify_tpm_nonce(tpm_quote: &TpmQuote, report_data: &[u8]) -> Result<()> {
@@ -348,13 +362,16 @@ fn verify_report_signature(report: &AttestationReport, vcek: &Vcek) -> Result<()
     Ok(())
 }
 
-pub(crate) fn verify_init_data(expected: &InitDataHash, pcrs: &[&[u8; 32]]) -> Result<()> {
+pub(crate) fn verify_init_data(expected: &InitDataHash, pcrs: &PcrMap) -> Result<()> {
     let InitDataHash::Value(expected_init_data_hash) = expected else {
         debug!("No expected value, skipping init_data verification");
         return Ok(());
     };
 
     debug!("Check the binding of PCR{INITDATA_PCR}");
+    let init_data_pcr = pcrs
+        .get(INITDATA_PCR)
+        .with_context(|| format!("TPM quote does not include PCR{INITDATA_PCR}"))?;
 
     // AA extends the PCR with the first 32 bytes of the initdata digest:
     // sha256(0x00 * 32 || digest[..32])
@@ -365,7 +382,6 @@ pub(crate) fn verify_init_data(expected: &InitDataHash, pcrs: &[&[u8; 32]]) -> R
     input[32..].copy_from_slice(truncated);
     let digest = openssl::sha::sha256(&input);
 
-    let init_data_pcr = pcrs[INITDATA_PCR];
     if &digest != init_data_pcr {
         bail!("Expected init_data digest is different from the content of PCR{INITDATA_PCR}");
     }
@@ -671,8 +687,7 @@ mod tests {
 
     #[test]
     fn test_verify_init_data() {
-        let tpm_quote = load_tpm_quote();
-        let pcrs = get_pcrs(&tpm_quote).unwrap();
+        let mut tpm_quote = load_tpm_quote();
 
         let mut init_data_hash = [0u8; 32];
         hex::decode_to_slice(
@@ -689,36 +704,48 @@ mod tests {
         )
         .unwrap();
 
-        let mut pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        pcr_refs[INITDATA_PCR] = &digest;
+        tpm_quote.pcrs[INITDATA_PCR] = digest.to_vec();
 
-        verify_init_data(&InitDataHash::Value(&init_data_hash), &pcr_refs).unwrap();
+        let pcrs = PcrMap::new(&tpm_quote).unwrap();
+        verify_init_data(&InitDataHash::Value(&init_data_hash), &pcrs).unwrap();
 
         // A longer digest, e.g. SHA-384, is truncated to 32 bytes as AA does.
         let sha384 = [&init_data_hash[..], &[0xaa; 16]].concat();
-        verify_init_data(&InitDataHash::Value(&sha384), &pcr_refs).unwrap();
+        verify_init_data(&InitDataHash::Value(&sha384), &pcrs).unwrap();
+    }
+
+    #[test]
+    fn test_verify_init_data_without_the_pcr_in_the_quote() {
+        // This quote covers PCRs 0 to 7 and 11.
+        let sparse_quote: TpmQuote = serde_json::from_str(SPARSE_TPM_QUOTE_V1_JSON).unwrap();
+
+        let pcrs = PcrMap::new(&sparse_quote).unwrap();
+
+        let err = verify_init_data(&InitDataHash::Value(&[0; 32]), &pcrs).unwrap_err();
+        assert_eq!(err.to_string(), "TPM quote does not include PCR8");
+
+        verify_init_data(&InitDataHash::NotProvided, &pcrs).unwrap();
     }
 
     #[test]
     fn test_verify_init_data_failure() {
         let tpm_quote = load_tpm_quote();
-        let pcrs = get_pcrs(&tpm_quote).unwrap();
-        let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        let mut init_data = *pcr_refs[INITDATA_PCR];
+        let mut init_data = tpm_quote.pcrs[INITDATA_PCR].clone();
         init_data[0] ^= 1;
         let init_data_hash = InitDataHash::Value(&init_data);
 
-        verify_init_data(&init_data_hash, &pcr_refs).unwrap_err();
+        let pcrs = PcrMap::new(&tpm_quote).unwrap();
+        verify_init_data(&init_data_hash, &pcrs).unwrap_err();
 
         // Shorter than 32 bytes, so it can't be what AA extended.
-        verify_init_data(&InitDataHash::Value(&[0; 16]), &pcr_refs).unwrap_err();
+        verify_init_data(&InitDataHash::Value(&[0; 16]), &pcrs).unwrap_err();
     }
 
     #[test]
     fn test_extend_claim() {
         let mut claim = json!({"some": "thing"});
         let tpm_quote = load_tpm_quote();
-        extend_claim(&mut claim, &tpm_quote).unwrap();
+        extend_claim(&mut claim, &tpm_quote, &PcrMap::new(&tpm_quote).unwrap()).unwrap();
 
         let map = claim.as_object().unwrap();
         assert_eq!(map.len(), 4);
@@ -740,7 +767,12 @@ mod tests {
         // not present in the claim and/or incorrectly mapped.
         claim = json!({"some": "thing"});
         let sparse_quote = serde_json::from_str(SPARSE_TPM_QUOTE_V1_JSON).unwrap();
-        extend_claim(&mut claim, &sparse_quote).unwrap();
+        extend_claim(
+            &mut claim,
+            &sparse_quote,
+            &PcrMap::new(&sparse_quote).unwrap(),
+        )
+        .unwrap();
 
         let map = claim.as_object().unwrap();
         assert_eq!(map.len(), 3);
