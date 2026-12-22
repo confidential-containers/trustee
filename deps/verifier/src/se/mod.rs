@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio::sync::{OnceCell, SetError};
 use tracing::{instrument, warn};
 
-use crate::{InitDataHash, ReportData, TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use crate::{InitDataHash, ReportData, TeeEvidence, VerificationResult, Verifier};
 
 pub mod ibmse;
 
@@ -79,7 +79,7 @@ impl Verifier for SeVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let se_verifier = VERIFIER
             .get_or_try_init(|| async { SeVerifierImpl::new(None) })
             .await?;
@@ -88,8 +88,10 @@ impl Verifier for SeVerifier {
                 "IBM SE verifier does not support verify init data hash, will ignore the input `init_data_hash`."
             );
         }
-        let claims = se_verifier.evaluate(evidence, expected_report_data).await?;
-        Ok(vec![(claims, "cpu".to_string())])
+        let res = se_verifier
+            .evaluate(evidence, expected_report_data, expected_init_data_hash)
+            .await?;
+        Ok(vec![res])
     }
 
     async fn generate_supplemental_challenge(&self, tee_parameters: String) -> Result<String> {

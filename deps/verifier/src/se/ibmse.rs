@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use crate::{ReportData, TeeEvidence, TeeEvidenceParsedClaim, ToHex, regularize_data};
+use crate::{
+    InitDataHash, ReportData, TeeEvidence, VerificationResult, VerifiedData, regularize_data,
+};
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use core::result::Result::Ok;
@@ -154,7 +156,6 @@ pub struct SeAttestationResponse {
 pub struct SeAttestationClaims {
     #[serde_as(as = "Hex")]
     cuid: ConfigUid,
-    report_data: String,
     version: u32,
     #[serde_as(as = "Hex")]
     image_phkh: Vec<u8>,
@@ -392,7 +393,8 @@ impl SeVerifierImpl {
         &self,
         evidence: TeeEvidence,
         expected_report_data: &ReportData<'_>,
-    ) -> Result<TeeEvidenceParsedClaim> {
+        expected_init_data_hash: &InitDataHash<'_>,
+    ) -> Result<VerificationResult> {
         info!("IBM SE verify API called.");
 
         // evidence is serialized SeAttestationResponse String bytes
@@ -409,29 +411,34 @@ impl SeVerifierImpl {
         let nonce_array: [u8; 16] = nonce.try_into().map_err(|_| SeError::InvalidNonceLength)?;
 
         // Validate runtime_data_digest if provided
-        if let ReportData::Value(expected_report_data) = expected_report_data {
-            let expected_report_data = regularize_data(
-                expected_report_data,
-                SE_REPORT_DATA_SIZE,
-                "USER_DATA",
-                "IBM SE",
-            );
-            let report_data = se_response
-                .user_data
-                .get(..expected_report_data.len())
-                .context("Failed to get report_data section from USER_DATA")?;
-            if report_data != expected_report_data {
-                return Err(SeError::UserDataMismatch {
-                    expected: expected_report_data,
-                    actual: report_data.to_vec(),
+        let report_data = match expected_report_data {
+            ReportData::Value(expected_report_data) => {
+                let expected_report_data = regularize_data(
+                    expected_report_data,
+                    SE_REPORT_DATA_SIZE,
+                    "USER_DATA",
+                    "IBM SE",
+                );
+                let report_data = se_response
+                    .user_data
+                    .get(..expected_report_data.len())
+                    .context("Failed to get report_data section from USER_DATA")?;
+                if report_data != expected_report_data {
+                    return Err(SeError::UserDataMismatch {
+                        expected: expected_report_data,
+                        actual: report_data.to_vec(),
+                    }
+                    .into());
                 }
-                .into());
+                VerifiedData::Bound(hex::encode(report_data))
             }
-        } else {
-            info!(
-                "No expected runtime_data_digest provided for IBM SEL verification, skipping user_data validation"
-            );
-        }
+            ReportData::NotProvided => {
+                info!(
+                    "No expected runtime_data_digest provided for IBM SEL verification, skipping user_data validation"
+                );
+                VerifiedData::NotProvided
+            }
+        };
 
         let meas_key = PKey::hmac(&meas_key)?;
         let items = AttestationItems::new(
@@ -507,14 +514,19 @@ impl SeVerifierImpl {
 
         let claims = SeAttestationClaims {
             cuid: se_response.cuid,
-            report_data: expected_report_data.to_hex(),
             version: AttestationVersion::One as u32,
             image_phkh: image_phkh.to_vec(),
             attestation_phkh: attestation_phkh.to_vec(),
             tag: *se_response.image_hdr_tags.tag(),
         };
 
-        Ok(serde_json::to_value(claims).map_err(SeError::BuildJsonClaims)?)
+        Ok(VerificationResult {
+            claims: serde_json::to_value(claims).map_err(SeError::BuildJsonClaims)?,
+            eventlog: None,
+            init_data: expected_init_data_hash.unsupported(),
+            report_data,
+            tee_class: "cpu".into(),
+        })
     }
 
     pub async fn generate_supplemental_challenge(&self, _tee_parameters: String) -> Result<String> {
@@ -842,7 +854,11 @@ mod tests {
 
         let result = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(verifier.evaluate(evidence, &expected_report_data));
+            .block_on(verifier.evaluate(
+                evidence,
+                &expected_report_data,
+                &InitDataHash::NotProvided,
+            ));
 
         // Should fail at measurement verification (we don't have valid measurement),
         // but NOT at user_data validation
@@ -892,7 +908,11 @@ mod tests {
 
         let result = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(verifier.evaluate(evidence, &expected_report_data));
+            .block_on(verifier.evaluate(
+                evidence,
+                &expected_report_data,
+                &InitDataHash::NotProvided,
+            ));
 
         assert!(result.is_err(), "Should fail with mismatched user_data");
         let err = result.unwrap_err();
@@ -939,7 +959,11 @@ mod tests {
 
         let result = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(verifier.evaluate(evidence, &expected_report_data));
+            .block_on(verifier.evaluate(
+                evidence,
+                &expected_report_data,
+                &InitDataHash::NotProvided,
+            ));
 
         // Should fail at measurement verification, but NOT at user_data validation
         assert!(result.is_err(), "Should fail at measurement verification");
@@ -985,7 +1009,13 @@ mod tests {
         let response = make_valid_response_with_firmware(&verifier, fw_present);
         let evidence = serde_json::to_value(&response).expect("serialize");
 
-        let result = verifier.evaluate(evidence, &ReportData::NotProvided).await;
+        let result = verifier
+            .evaluate(
+                evidence,
+                &ReportData::NotProvided,
+                &InitDataHash::NotProvided,
+            )
+            .await;
 
         if expect_ok {
             assert!(
