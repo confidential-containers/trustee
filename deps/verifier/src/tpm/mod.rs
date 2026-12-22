@@ -17,18 +17,25 @@ use tss_esapi::structures::Signature;
 use tss_esapi::traits::UnMarshall;
 
 use super::*;
+use crate::tpm_eventlog::verify_eventlog;
 
 const INITDATA_PCR: usize = 8;
 const TPM_REPORT_DATA_SIZE: usize = 32;
 // The full 24-PCR requirement must not be relaxed without implementing
 // proper PCR slot mapping (see az_snp_vtpm for reference).
 const PCR_COUNT: usize = 24;
+const MAX_EVIDENCE_VERSION: u32 = 1;
 
 // TPM evidence format as sent by the TPM attester
 #[derive(Deserialize, Debug)]
 pub struct Evidence {
+    /// Evidence format version. Attesters that predate it send none, which reads as 0.
+    #[serde(default)]
+    pub version: u32,
     pub ak_public: String,
     pub tpm_quote: Quote,
+    /// Base64-encoded runtime eventlog (AAEL). Attesters that predate it send none.
+    pub cc_eventlog: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -233,6 +240,13 @@ impl Verifier for TpmVerifier {
         let guest_ev = serde_json::from_value::<Evidence>(evidence)
             .context("Failed to deserialize TPM Evidence")?;
 
+        if guest_ev.version > MAX_EVIDENCE_VERSION {
+            bail!(
+                "Unsupported TPM evidence version {}, expected at most {MAX_EVIDENCE_VERSION}",
+                guest_ev.version
+            );
+        }
+
         let quote = guest_ev
             .tpm_quote
             .to_quote()
@@ -257,9 +271,14 @@ impl Verifier for TpmVerifier {
         // 5. Verify init data hash
         verify_init_data(expected_init_data_hash, &quote)?;
 
-        // 6. Parse claims
+        // 6. Replay the eventlog, if any, against the PCRs verified above
+        let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
+        let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
+
+        // 7. Parse claims
         let mut claims = parse_tee_evidence(&quote, &ak_public);
         extend_claim(&mut claims, &quote)?;
+        crate::extend_eventlog_claim(&mut claims, ccel)?;
 
         Ok(vec![(claims, "cpu".to_string())])
     }
@@ -278,6 +297,7 @@ pub fn parse_tee_evidence(quote: &VtpmQuote, ak_public: &str) -> TeeEvidencePars
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     const TPM_EVIDENCE: &[u8] = include_bytes!("../../test_data/tpm_evidence.json");
 
@@ -367,6 +387,52 @@ mod tests {
             let digest = vec![0xaa; len];
             verify_init_data(&InitDataHash::Value(&digest), &quote).unwrap_err();
         }
+    }
+
+    // Evidence from a GCP vTPM after AA recorded two events in PCR 23.
+    const TPM_EVIDENCE_EVENTLOG: &str = include_str!("../../test_data/tpm_evidence_eventlog.json");
+    const EVENTLOG_REPORT_DATA: &[u8] = b"hello";
+
+    async fn evaluate(
+        evidence: TeeEvidence,
+        report_data: &ReportData<'_>,
+    ) -> Result<TeeEvidenceParsedClaim> {
+        let mut claims = TpmVerifier::default()
+            .evaluate(evidence, report_data, &InitDataHash::NotProvided)
+            .await?;
+        Ok(claims.remove(0).0)
+    }
+
+    #[tokio::test]
+    async fn test_replays_the_eventlog_into_claims() {
+        let evidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
+        let claims = evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA))
+            .await
+            .unwrap();
+
+        let events = claims["uefi_event_logs"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["index"] == 23));
+    }
+
+    #[tokio::test]
+    async fn test_evidence_without_an_eventlog_has_no_eventlog_claim() {
+        let evidence = serde_json::from_slice(TPM_EVIDENCE).unwrap();
+        let claims = evaluate(evidence, &ReportData::NotProvided).await.unwrap();
+
+        assert!(claims.get("uefi_event_logs").is_none());
+    }
+
+    #[rstest]
+    #[case(MAX_EVIDENCE_VERSION, true)]
+    #[case(MAX_EVIDENCE_VERSION + 1, false)]
+    #[tokio::test]
+    async fn test_checks_the_evidence_version(#[case] version: u32, #[case] expect_ok: bool) {
+        let mut evidence: TeeEvidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
+        evidence["version"] = version.into();
+
+        let result = evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA)).await;
+        assert_eq!(result.is_ok(), expect_ok);
     }
 
     #[test]
