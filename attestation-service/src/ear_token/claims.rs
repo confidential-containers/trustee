@@ -76,6 +76,7 @@ pub struct TransformedClaims {
     /// Hardware / TCB claims with `init_data` / `report_data` removed.
     tee_claims: Value,
     tee: Tee,
+    verbose: bool,
 }
 
 impl TransformedClaims {
@@ -86,7 +87,8 @@ impl TransformedClaims {
     /// 2. Same for `report_data` / `runtime_data_claims` (optional
     ///    `additional-evidence` stripped when `verbose` is false).
     /// 3. Remaining claims stay under the TEE name in policy input, and under
-    ///    `claims` (with `tee` set) on the issued EAR token.
+    ///    `claims` (with `tee` set) on the issued EAR token. When `verbose` is
+    ///    false, the token keeps only the AAEL entries of `uefi_event_logs`.
     ///
     /// The verifier yields `Value::Null` for the parsed claims when only a
     /// digest (or raw bytes) was supplied and there was no plaintext to bind.
@@ -145,6 +147,7 @@ impl TransformedClaims {
             runtime_data_claims: parsed_runtime_data,
             tee_claims: input_claims,
             tee,
+            verbose,
         })
     }
 
@@ -185,11 +188,16 @@ impl TransformedClaims {
     pub fn attester_claims(&self) -> Result<AttesterClaims> {
         let tee_name = to_variant_name(&self.tee)?.to_string();
 
+        let mut claims = self.tee_claims.clone();
+        if !self.verbose {
+            retain_aael_events(&mut claims);
+        }
+
         Ok(AttesterClaims {
             init_data: self.init_data.clone(),
             report_data: self.report_data.clone(),
             tee: tee_name,
-            claims: self.tee_claims.clone(),
+            claims,
         })
     }
 
@@ -200,6 +208,21 @@ impl TransformedClaims {
             runtime_data: self.runtime_data_claims.clone(),
         }
     }
+}
+
+/// Drop the eventlog entries that AA did not record. A firmware eventlog can
+/// make the token larger than the header size limit of some http servers
+/// (including the KBS).
+fn retain_aael_events(claims: &mut Value) {
+    let Some(events) = claims
+        .get_mut("uefi_event_logs")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    events.retain(|event| {
+        event["type_name"] == "EV_EVENT_TAG" && event["details"]["unicode_name"] == "AAEL"
+    });
 }
 
 fn to_raw_map<T: Serialize>(value: &T) -> Result<BTreeMap<String, RawValue>> {
@@ -370,5 +393,46 @@ mod tests {
         );
         assert!(attester.contains_key("claims"));
         assert!(!attester.contains_key("sample"));
+    }
+
+    #[rstest::rstest]
+    #[case(true, 3)]
+    #[case(false, 1)]
+    fn test_verbose_keeps_firmware_events_in_the_token(
+        #[case] verbose: bool,
+        #[case] events_in_token: usize,
+    ) {
+        let json = json!({
+            "uefi_event_logs": [
+                { "type_name": "EV_EFI_ACTION", "details": { "string": "Exit Boot Services" } },
+                { "type_name": "EV_EVENT_TAG", "details": { "string": "Linux initrd" } },
+                {
+                    "type_name": "EV_EVENT_TAG",
+                    "details": {
+                        "unicode_name": "AAEL",
+                        "data": { "domain": "d", "operation": "o", "content": "c" }
+                    }
+                }
+            ]
+        });
+
+        let transformed =
+            TransformedClaims::new(json, Value::Null, Value::Null, Tee::Tpm, verbose).unwrap();
+
+        // The policy sees every event either way.
+        let policy_input: Value =
+            serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
+        assert_eq!(
+            policy_input["tpm"]["uefi_event_logs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        let claims = serde_json::to_value(transformed.attester_claims().unwrap()).unwrap();
+        let events = claims["claims"]["uefi_event_logs"].as_array().unwrap();
+        assert_eq!(events.len(), events_in_token);
+        assert_eq!(events.last().unwrap()["details"]["unicode_name"], "AAEL");
     }
 }
