@@ -226,6 +226,9 @@ pub async fn to_verifier(
 pub enum VerifiedData {
     /// The binding was verified. The value is the hex-encoded contents of
     /// the corresponding evidence field or the digest from an `InitData` event.
+    ///
+    /// Note that sample verifier are using base64 Standard encoding for the
+    /// field. This is different from other platforms.
     Bound(String),
 
     /// Expected data was provided, but the verifier does not support checking
