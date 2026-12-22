@@ -20,7 +20,7 @@ use nv_attestation_sdk::{
 
 use super::eat::DetachedEat;
 use super::{Architecture, NvDeviceReportAndCert, check_nonce_match};
-use crate::{TeeClass, TeeEvidenceParsedClaim};
+use crate::TeeClass;
 
 const NVAT_CONNECTION_TIMEOUT_MS: i64 = 10_000;
 const NVAT_REQUEST_TIMEOUT_MS: i64 = 60_000;
@@ -90,7 +90,7 @@ pub(super) async fn evaluate_devices(
     devices: Vec<NvDeviceReportAndCert>,
     expected_nonce: Vec<u8>,
     mode: NvatMode,
-) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+) -> Result<Vec<(Value, TeeClass)>> {
     tokio::task::spawn_blocking(move || evaluate_devices_blocking(devices, expected_nonce, mode))
         .await
         .context("NVAT verification task failed to join")?
@@ -100,7 +100,7 @@ fn evaluate_devices_blocking(
     devices: Vec<NvDeviceReportAndCert>,
     expected_nonce: Vec<u8>,
     mode: NvatMode,
-) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+) -> Result<Vec<(Value, TeeClass)>> {
     ensure_sdk_init()?;
 
     let nonce = Nonce::from_hex(&hex::encode(&expected_nonce)).context("build NVAT nonce")?;
@@ -114,7 +114,7 @@ fn evaluate_devices_blocking(
         }
     }
 
-    let mut all_claims: Vec<(TeeEvidenceParsedClaim, TeeClass)> = Vec::new();
+    let mut all_claims: Vec<(Value, TeeClass)> = Vec::new();
 
     if !gpu_devices.is_empty() {
         let evidence_json = devices_to_nvat_json(&gpu_devices, &expected_nonce)?;
@@ -263,10 +263,7 @@ fn build_http_options() -> Result<HttpOptions> {
         .context("build HTTP options")
 }
 
-fn claims_from_eat_json(
-    eat_json: &str,
-    tee_class: &str,
-) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+fn claims_from_eat_json(eat_json: &str, tee_class: &str) -> Result<Vec<(Value, TeeClass)>> {
     let eat = DetachedEat::from_str(eat_json).context("parse NVAT detached EAT")?;
 
     eat.claims()?

@@ -9,8 +9,6 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use crate::TeeEvidenceParsedClaim;
-
 const OVERALL_RESULT_CLAIM: &str = "x-nvidia-overall-att-result";
 
 /// Internal struct for deserializing a detached EAT.
@@ -63,7 +61,7 @@ impl DetachedEat {
     /// overall attestation result, it is added to each device's claims.
     ///
     /// The tokens are not validated.
-    pub fn claims(&self) -> Result<Vec<TeeEvidenceParsedClaim>> {
+    pub fn claims(&self) -> Result<Vec<serde_json::Value>> {
         let overall_result = get_jwt_payload(self.overall_jwt.clone())?
             .pointer(&format!("/{OVERALL_RESULT_CLAIM}"))
             .cloned();
