@@ -7,7 +7,7 @@ mod compat;
 
 use self::compat::Evidence;
 use super::az_snp_vtpm::{
-    TpmQuote, extend_claim, verify_init_data, verify_tpm_nonce, verify_tpm_pcrs,
+    PcrMap, extend_claim, verify_init_data, verify_tpm_nonce, verify_tpm_pcrs,
     verify_tpm_signature, verify_user_data,
 };
 use super::intel_dcap::quote::{Quote as TdQuote, parse_quote};
@@ -95,13 +95,12 @@ impl Verifier for AzTdxVtpm {
             verify_user_data(&hcl_report, expected_report_data)?;
         }
 
-        let pcrs = get_pcrs(&tpm_quote)?;
-        let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        verify_init_data(expected_init_data_hash, &pcr_refs)?;
+        let pcrs = PcrMap::new(&tpm_quote)?;
+        verify_init_data(expected_init_data_hash, &pcrs)?;
 
         let mut claim =
             generate_parsed_claim(&td_quote, None, td_quote.mr_config_id(), &platform_info)?;
-        extend_claim(&mut claim, &tpm_quote)?;
+        extend_claim(&mut claim, &tpm_quote, &pcrs)?;
         extend_using_custom_claims(&mut claim, custom_claims)?;
 
         let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
@@ -109,18 +108,6 @@ impl Verifier for AzTdxVtpm {
 
         Ok(vec![(claim, "cpu".to_string())])
     }
-}
-
-fn get_pcrs(tpm_quote: &TpmQuote) -> Result<Vec<[u8; 32]>> {
-    tpm_quote
-        .pcrs
-        .iter()
-        .map(|p| {
-            p.as_slice()
-                .try_into()
-                .context("Invalid PCR length, expected 32 bytes")
-        })
-        .collect()
 }
 
 fn verify_hcl_var_data(hcl_report: &HclReport, td_quote: &TdQuote) -> Result<()> {
@@ -135,6 +122,7 @@ fn verify_hcl_var_data(hcl_report: &HclReport, td_quote: &TdQuote) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::az_snp_vtpm::TpmQuote;
     use rstest::rstest;
 
     const REPORT: &[u8; 2600] = include_bytes!("../../test_data/az-tdx-vtpm/hcl-report.bin");
