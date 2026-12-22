@@ -107,7 +107,7 @@ impl<'a> PcrMap<'a> {
         self.0.get(&index).copied()
     }
 
-    fn iter(&self) -> impl Iterator<Item = (usize, &'a [u8; 32])> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, &'a [u8; 32])> {
         self.0.iter().map(|(index, value)| (*index, *value))
     }
 }
@@ -248,7 +248,7 @@ impl Verifier for AzSnpVtpm {
 
         let mut claim = parse_tee_evidence_az(&snp_report);
         extend_claim(&mut claim, tpm_quote, &pcrs)?;
-        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
+        let ccel = verify_eventlog(evidence.cc_eventlog(), &pcrs.iter().collect())?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
         Ok(vec![(claim, "cpu".to_string())])
@@ -809,7 +809,8 @@ mod tests {
     fn test_extend_eventlog_claim_none_is_noop() {
         let mut claim = json!({});
         let tpm_quote = load_tpm_quote();
-        let ccel = verify_eventlog(None, &tpm_quote.pcrs).unwrap();
+        let pcrs = PcrMap::new(&tpm_quote).unwrap();
+        let ccel = verify_eventlog(None, &pcrs.iter().collect()).unwrap();
         assert!(ccel.is_none());
         extend_eventlog_claim(&mut claim, ccel).unwrap();
         assert!(claim.as_object().unwrap().is_empty());
@@ -858,7 +859,8 @@ mod tests {
         tpm_quote.pcrs[target_pcr as usize] = expected_pcr;
 
         let cc_eventlog = STANDARD.encode(ccel_bytes);
-        let result = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote.pcrs);
+        let pcrs = PcrMap::new(&tpm_quote).unwrap();
+        let result = verify_eventlog(Some(cc_eventlog.as_str()), &pcrs.iter().collect());
         assert_eq!(result.is_ok(), expect_ok);
 
         if let Ok(ccel) = result {
@@ -896,7 +898,8 @@ mod tests {
 
         let cc_eventlog = STANDARD.encode(AAEL_MULTI_PCR17_PCR23);
         let mut claim = json!({});
-        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote.pcrs).unwrap();
+        let pcrs = PcrMap::new(&tpm_quote).unwrap();
+        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &pcrs.iter().collect()).unwrap();
         extend_eventlog_claim(&mut claim, ccel).unwrap();
 
         let events = claim

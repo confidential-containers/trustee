@@ -11,6 +11,7 @@ use hex;
 use openssl::pkey::PKey;
 use serde::Deserialize;
 use serde_json::{self, json};
+use std::collections::BTreeMap;
 use std::result::Result::Ok;
 use tracing::{debug, instrument};
 use tss_esapi::structures::Signature;
@@ -272,7 +273,7 @@ impl Verifier for TpmVerifier {
         verify_init_data(expected_init_data_hash, &quote)?;
 
         // 6. Replay the eventlog, if any, against the PCRs verified above
-        let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
+        let pcrs: BTreeMap<usize, &[u8; 32]> = quote.pcrs_sha256().enumerate().collect();
         let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
 
         // 7. Parse claims
