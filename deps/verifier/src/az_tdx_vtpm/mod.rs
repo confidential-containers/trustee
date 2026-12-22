@@ -103,7 +103,7 @@ impl Verifier for AzTdxVtpm {
         extend_claim(&mut claim, &tpm_quote, &pcrs)?;
         extend_using_custom_claims(&mut claim, custom_claims)?;
 
-        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
+        let ccel = verify_eventlog(evidence.cc_eventlog(), &pcrs.iter().collect())?;
         crate::extend_eventlog_claim(&mut claim, ccel)?;
 
         Ok(vec![(claim, "cpu".to_string())])

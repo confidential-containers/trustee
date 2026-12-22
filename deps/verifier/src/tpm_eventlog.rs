@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use eventlog::{CcEventLog, ReferenceMeasurement, ccel::tcg_enum::TcgAlgorithm};
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::{debug, warn};
 
 /// vTPM DRTM measurement registers (PCR17-22, per the TCG PC Client
@@ -37,16 +38,17 @@ fn initial_seed_for_pcr(index: u32) -> Vec<u8> {
     }
 }
 
-/// Decode and verify the AAEL runtime eventlog against the quoted `pcrs`
-/// (if present) -- one register per distinct PCR index the log's events
-/// actually target, each seeded per `initial_seed_for_pcr`. Returns the
-/// parsed log on success, or `None` if the evidence carried no eventlog.
+/// Replay the AAEL runtime eventlog, if the evidence has one, against the
+/// quoted PCRs.
 ///
-/// `pcrs` is the full SHA-256 bank of a quote the caller has verified,
-/// indexed by PCR number.
-pub(crate) fn verify_eventlog<P: AsRef<[u8]>>(
+/// `pcrs` maps a PCR number to its SHA-256 value in a quote the caller has
+/// verified. Every register that an event in the log targets is replayed,
+/// seeded per `initial_seed_for_pcr`, and has to be in `pcrs`.
+///
+/// Returns the parsed log, or `None` if the evidence has no eventlog.
+pub(crate) fn verify_eventlog(
     cc_eventlog: Option<&str>,
-    pcrs: &[P],
+    pcrs: &BTreeMap<usize, &[u8; 32]>,
 ) -> Result<Option<CcEventLog>> {
     let Some(el) = cc_eventlog.filter(|el| !el.is_empty()) else {
         warn!("No AAEL eventlog included inside the evidence, skipping replay.");
@@ -59,17 +61,14 @@ pub(crate) fn verify_eventlog<P: AsRef<[u8]>>(
     let ccel = CcEventLog::try_from(ccel_data)
         .map_err(|e| anyhow!("Failed to parse AAEL eventlog: {:?}", e))?;
 
-    let mut targeted_pcrs: Vec<u32> = ccel.log.iter().map(|entry| entry.index).collect();
-    targeted_pcrs.sort_unstable();
-    targeted_pcrs.dedup();
+    let targeted_pcrs: BTreeSet<u32> = ccel.log.iter().map(|entry| entry.index).collect();
 
     let compare_obj = targeted_pcrs
         .iter()
         .map(|&index| {
             let reference = pcrs
-                .get(index as usize)
+                .get(&(index as usize))
                 .with_context(|| format!("TPM quote does not contain PCR{index}"))?
-                .as_ref()
                 .to_vec();
             Ok(ReferenceMeasurement {
                 index,
@@ -95,36 +94,40 @@ mod tests {
     const AAEL_PCR23: &[u8] = include_bytes!("../test_data/az-snp-vtpm/aael-pcr23-pull-image.bin");
     const PULL_IMAGE_EVENT: &[u8] = b"pull-image-event";
 
-    /// A PCR bank of zeros, with PCR 23 as the event in `AAEL_PCR23` leaves it.
-    fn pcrs() -> Vec<[u8; 32]> {
+    /// PCR 23 after the event in `AAEL_PCR23` was extended into it from zeros.
+    fn pcr23() -> [u8; 32] {
         let event_digest = Sha256::digest(PULL_IMAGE_EVENT);
-        let mut pcrs = vec![[0u8; 32]; 24];
-        pcrs[23] = Sha256::digest([&[0u8; 32][..], &event_digest[..]].concat()).into();
-        pcrs
+        Sha256::digest([&[0u8; 32][..], &event_digest[..]].concat()).into()
     }
 
-    fn verify(pcrs: &[[u8; 32]]) -> Result<Option<CcEventLog>> {
+    fn verify(pcrs: &BTreeMap<usize, &[u8; 32]>) -> Result<Option<CcEventLog>> {
         verify_eventlog(Some(STANDARD.encode(AAEL_PCR23).as_str()), pcrs)
     }
 
     #[test]
     fn replays_the_log_against_the_pcr_it_targets() {
-        assert!(verify(&pcrs()).unwrap().is_some());
+        let pcr23 = pcr23();
+        // Other PCRs are not needed, and PCR 23 is found by its index.
+        let pcrs = BTreeMap::from([(23, &pcr23)]);
+
+        assert!(verify(&pcrs).unwrap().is_some());
     }
 
     #[test]
     fn rejects_a_log_that_does_not_replay_to_the_pcr() {
-        let mut pcrs = pcrs();
-        pcrs[23][0] ^= 1;
+        let mut pcr23 = pcr23();
+        pcr23[0] ^= 1;
+        let pcrs = BTreeMap::from([(23, &pcr23)]);
 
         assert!(verify(&pcrs).is_err());
     }
 
     #[test]
     fn rejects_a_log_for_a_pcr_that_is_not_quoted() {
-        let pcrs = pcrs();
+        let pcr23 = pcr23();
+        let pcrs = BTreeMap::from([(11, &pcr23)]);
 
-        let Err(err) = verify(&pcrs[..23]) else {
+        let Err(err) = verify(&pcrs) else {
             panic!("an eventlog for a PCR that is not quoted was accepted");
         };
         assert_eq!(err.to_string(), "TPM quote does not contain PCR23");
