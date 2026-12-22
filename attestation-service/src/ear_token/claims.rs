@@ -76,6 +76,7 @@ pub struct TransformedClaims {
     /// Hardware / TCB claims with `init_data` / `report_data` removed.
     tee_claims: Value,
     tee: Tee,
+    verbose: bool,
 }
 
 impl TransformedClaims {
@@ -83,8 +84,7 @@ impl TransformedClaims {
     ///
     /// 1. If `input_claims` contains `init_data` (hash validated by the
     ///    verifier), keep the raw string and the parsed `init_data_claims`.
-    /// 2. Same for `report_data` / `runtime_data_claims` (optional
-    ///    `additional-evidence` stripped when `verbose` is false).
+    /// 2. Same for `report_data` / `runtime_data_claims`.
     /// 3. Remaining claims stay under the TEE name in policy input, and under
     ///    `claims` (with `tee` set) on the issued EAR token.
     ///
@@ -95,7 +95,7 @@ impl TransformedClaims {
     pub fn new(
         mut input_claims: Value,
         init_data_claims: Value,
-        mut runtime_data_claims: Value,
+        runtime_data_claims: Value,
         tee: Tee,
         verbose: bool,
     ) -> Result<Self> {
@@ -122,17 +122,6 @@ impl TransformedClaims {
                         .context("report_data claim must be a string")?
                         .to_string(),
                 );
-
-                // When attesting environments with lots of devices, the additional
-                // evidence can create a token that is very large. This can overwhelm
-                // the header size limitation of some http servers (including the KBS).
-                // If verbose is false, don't include the additional evidence.
-                if !verbose {
-                    runtime_data_claims
-                        .as_object_mut()
-                        .and_then(|map| map.remove("additional-evidence"));
-                }
-
                 parsed_runtime_data =
                     (!runtime_data_claims.is_null()).then_some(runtime_data_claims);
             }
@@ -145,6 +134,7 @@ impl TransformedClaims {
             runtime_data_claims: parsed_runtime_data,
             tee_claims: input_claims,
             tee,
+            verbose,
         })
     }
 
@@ -194,10 +184,23 @@ impl TransformedClaims {
     }
 
     /// Verifier-authority claims for `appraisal.verifier_claims`.
+    ///
+    /// When attesting environments with lots of devices, the additional evidence can create a
+    /// token that is very large. This can overwhelm the header size limitation of some http
+    /// servers (including the KBS). If `verbose` is false, the additional evidence is left out
+    /// here. The policy input still has it.
     pub fn verifier_claims(&self) -> VerifierClaims {
+        let mut runtime_data = self.runtime_data_claims.clone();
+        if !self.verbose {
+            runtime_data
+                .as_mut()
+                .and_then(Value::as_object_mut)
+                .and_then(|map| map.remove("additional-evidence"));
+        }
+
         VerifierClaims {
             init_data: self.init_data_claims.clone(),
-            runtime_data: self.runtime_data_claims.clone(),
+            runtime_data,
         }
     }
 }
@@ -209,6 +212,7 @@ fn to_raw_map<T: Serialize>(value: &T) -> Result<BTreeMap<String, RawValue>> {
 #[cfg(test)]
 mod tests {
     use assert_json_diff::assert_json_eq;
+    use rstest::rstest;
     use serde_json::json;
 
     use super::*;
@@ -370,5 +374,32 @@ mod tests {
         );
         assert!(attester.contains_key("claims"));
         assert!(!attester.contains_key("sample"));
+    }
+
+    #[rstest]
+    #[case(true)]
+    #[case(false)]
+    fn test_additional_evidence_reaches_the_policy_in_either_mode(#[case] verbose: bool) {
+        let claims = json!({"report_data": "aa", "svn": "1"});
+        let runtime_data = json!({"nonce": "abc", "additional-evidence": "gpu evidence"});
+        let transformed = TransformedClaims::new(
+            claims,
+            Value::Null,
+            runtime_data.clone(),
+            Tee::Sample,
+            verbose,
+        )
+        .unwrap();
+
+        let policy_input: Value =
+            serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
+        assert_json_eq!(policy_input["runtime_data_claims"], runtime_data);
+
+        let in_token = transformed.verifier_claims().runtime_data.unwrap();
+        let expected = match verbose {
+            true => runtime_data,
+            false => json!({"nonce": "abc"}),
+        };
+        assert_json_eq!(in_token, expected);
     }
 }
