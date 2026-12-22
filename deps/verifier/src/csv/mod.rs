@@ -12,6 +12,7 @@ use tokio::fs;
 use thiserror::Error;
 use tracing::{debug, info, instrument, warn};
 extern crate serde;
+
 use self::serde::{Deserialize, Serialize};
 use super::*;
 use async_trait::async_trait;
@@ -93,7 +94,7 @@ impl Verifier for CsvVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let CsvEvidence {
             attestation_report: report_wrapper,
             cert_chain,
@@ -134,20 +135,23 @@ impl Verifier for CsvVerifier {
 
         verify_report_signature(&report, hsk, cek, pek)?;
 
-        if let ReportData::Value(expected_report_data) = expected_report_data {
-            debug!("Check the binding of REPORT_DATA.");
-            let expected_report_data =
-                regularize_data(expected_report_data, 64, "REPORT_DATA", "CSV");
-            if expected_report_data != report.tee_info().report_data() {
-                return Err(CsvError::ReportDataMismatch.into());
+        let report_data = match expected_report_data {
+            ReportData::Value(expected) => {
+                let info = report.tee_info();
+                let actual = info.report_data();
+                if regularize_data(expected, 64, "REPORT_DATA", "CSV") != actual {
+                    return Err(CsvError::ReportDataMismatch.into());
+                }
+                VerifiedData::Bound(hex::encode(actual))
             }
-        }
+            ReportData::NotProvided => VerifiedData::NotProvided,
+        };
 
         if let InitDataHash::Value(_) = expected_init_data_hash {
             warn!("CSV does not support init data hash mechanism. skip.");
         }
 
-        match &report {
+        let (claims, eventlog) = match &report {
             AttestationReport::V1(attestation_report_v1) => {
                 let anonce = attestation_report_v1.tee_info.anonce;
                 let policy = attestation_report_v1.tee_info.policy.xor(&anonce);
@@ -170,7 +174,6 @@ impl Verifier for CsvVerifier {
                     "user_pubkey_digest": hex::encode(report.tee_info().user_pubkey_digest()),
                     "vm_id": hex::encode(report.tee_info().vm_id()),
                     "vm_version": hex::encode(report.tee_info().vm_version()),
-                    "report_data": hex::encode(report.tee_info().report_data()),
                     "mnonce": hex::encode(report.tee_info().mnonce()),
                     "measure": hex::encode(report.tee_info().measure()),
                     "sig_usage": hex::encode(report.tee_info().sig_usage().to_le_bytes()),
@@ -178,11 +181,11 @@ impl Verifier for CsvVerifier {
                     "anonce": hex::encode(anonce.to_le_bytes()),
                     "serial_number": String::from_utf8(serial_number)?.trim_end_matches('\0'),
                 });
-                Ok(vec![(claims, "cpu".to_string())])
+                (claims, None)
             }
             AttestationReport::V2(attestation_report_v2) => {
                 let policy = attestation_report_v2.tee_info.policy;
-                let mut claims = json!({
+                let claims = json!({
                     "version": "2",
                     "policy": {
                         "nodbg": policy.nodbg(),
@@ -201,7 +204,6 @@ impl Verifier for CsvVerifier {
                     "user_pubkey_digest": hex::encode(report.tee_info().user_pubkey_digest()),
                     "vm_id": hex::encode(report.tee_info().vm_id()),
                     "vm_version": hex::encode(report.tee_info().vm_version()),
-                    "report_data": hex::encode(report.tee_info().report_data()),
                     "mnonce": hex::encode(report.tee_info().mnonce()),
                     "measure": hex::encode(report.tee_info().measure()),
                     "sig_usage": hex::encode(report.tee_info().sig_usage().to_le_bytes()),
@@ -217,48 +219,56 @@ impl Verifier for CsvVerifier {
                     "reserved1": hex::encode(attestation_report_v2.tee_info.reserved1),
                     "serial_number": String::from_utf8(serial_number)?.trim_end_matches('\0'),
                 });
-                if let Some(el) = cc_eventlog {
-                    let ccel_data = base64::engine::general_purpose::STANDARD.decode(el)?;
-                    let ccel = CcEventLog::try_from(ccel_data)
-                        .map_err(|e| anyhow!("Parse CC Eventlog failed: {:?}", e))?;
-                    let compare_obj: Vec<ReferenceMeasurement> = vec![
-                        ReferenceMeasurement {
-                            index: 1,
-                            algorithm: TcgAlgorithm::Sm3,
-                            reference: attestation_report_v2.tee_info.rtmr1.to_vec(),
-                            initial_value: vec![],
-                        },
-                        ReferenceMeasurement {
-                            index: 2,
-                            algorithm: TcgAlgorithm::Sm3,
-                            reference: attestation_report_v2.tee_info.rtmr2.to_vec(),
-                            initial_value: vec![],
-                        },
-                        ReferenceMeasurement {
-                            index: 3,
-                            algorithm: TcgAlgorithm::Sm3,
-                            reference: attestation_report_v2.tee_info.rtmr3.to_vec(),
-                            initial_value: vec![],
-                        },
-                        ReferenceMeasurement {
-                            index: 4,
-                            algorithm: TcgAlgorithm::Sm3,
-                            reference: attestation_report_v2.tee_info.rtmr4.to_vec(),
-                            initial_value: vec![],
-                        },
-                    ];
+                let logs = match cc_eventlog {
+                    Some(el) => {
+                        let ccel_data = base64::engine::general_purpose::STANDARD.decode(el)?;
+                        let ccel = CcEventLog::try_from(ccel_data)
+                            .map_err(|e| anyhow!("Parse CC Eventlog failed: {:?}", e))?;
+                        let compare_obj: Vec<ReferenceMeasurement> = vec![
+                            ReferenceMeasurement {
+                                index: 1,
+                                algorithm: TcgAlgorithm::Sm3,
+                                reference: attestation_report_v2.tee_info.rtmr1.to_vec(),
+                                initial_value: vec![],
+                            },
+                            ReferenceMeasurement {
+                                index: 2,
+                                algorithm: TcgAlgorithm::Sm3,
+                                reference: attestation_report_v2.tee_info.rtmr2.to_vec(),
+                                initial_value: vec![],
+                            },
+                            ReferenceMeasurement {
+                                index: 3,
+                                algorithm: TcgAlgorithm::Sm3,
+                                reference: attestation_report_v2.tee_info.rtmr3.to_vec(),
+                                initial_value: vec![],
+                            },
+                            ReferenceMeasurement {
+                                index: 4,
+                                algorithm: TcgAlgorithm::Sm3,
+                                reference: attestation_report_v2.tee_info.rtmr4.to_vec(),
+                                initial_value: vec![],
+                            },
+                        ];
 
-                    ccel.replay_and_match(compare_obj)?;
-                    info!("EventLog integrity check succeeded.");
-
-                    claims.as_object_mut().expect("Must be an object").insert(
-                        "uefi_event_logs".to_string(),
-                        serde_json::to_value(ccel.clone().log)?,
-                    );
-                }
-                Ok(vec![(claims, "cpu".to_string())])
+                        ccel.replay_and_match(compare_obj)?;
+                        info!("EventLog integrity check succeeded.");
+                        let entries = serde_json::to_value(ccel.log)
+                            .context("Serialize CCEL to JSON failed")?;
+                        Some(entries)
+                    }
+                    None => None,
+                };
+                (claims, logs)
             }
-        }
+        };
+        Ok(vec![VerificationResult {
+            claims,
+            eventlog,
+            init_data: expected_init_data_hash.unsupported(),
+            report_data,
+            tee_class: "cpu".to_string(),
+        }])
     }
 }
 
