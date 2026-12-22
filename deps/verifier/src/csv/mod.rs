@@ -262,6 +262,9 @@ impl Verifier for CsvVerifier {
                 (claims, logs)
             }
         };
+
+        // TODO: add initdata from eventlog for CSV
+
         Ok(vec![VerificationResult {
             claims,
             eventlog,

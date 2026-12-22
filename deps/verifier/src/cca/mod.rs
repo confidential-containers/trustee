@@ -14,7 +14,7 @@ use ear::{Ear, RawValue};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::{collections::BTreeMap, str};
-use tracing::{debug, instrument};
+use tracing::instrument;
 use veraison_apiclient::*;
 
 mod config;
@@ -58,8 +58,6 @@ pub struct RealmClaims {
 struct EvidenceClaimsSet {
     realm: RealmClaims,
     platform: CcaPlatformClaims,
-    report_data: String,
-    init_data: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,7 +74,7 @@ impl Verifier for CCA {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let config_file =
             std::env::var(CCA_CONFIG_FILE).unwrap_or_else(|_| DEFAULT_CCA_CONFIG.to_string());
 
@@ -115,24 +113,27 @@ impl Verifier for CCA {
 
         let tcb = assemble_cca_evidence(realm_claims, platform_claims)?;
 
-        if let InitDataHash::Value(expected_init_data_hash) = expected_init_data_hash {
-            debug!("Check the binding of init data");
-            // The RPV is a fixed 64 bytes and the VMM zero-pads a shorter digest into it, so regularize as SGX/SNP/TDX do or sha256/sha384 init data can never match.
-            let expected_init_data_hash =
-                regularize_data(expected_init_data_hash, 64, "PERSONALIZATION_VALUE", "CCA");
-            if expected_init_data_hash
-                != base64::engine::general_purpose::STANDARD
-                    .decode(&tcb.realm.cca_realm_personalization_value)
-                    .context("Failed to decode base64")?
-            {
-                bail!("init data hash is different from that in CCA token");
+        let personalization = BASE64_STANDARD.decode(&tcb.realm.cca_realm_personalization_value)?;
+        let init_data = match expected_init_data_hash {
+            InitDataHash::Value(expected) => {
+                // The VMM zero-pads shorter digests to the 64-byte realm personalization value.
+                let expected = regularize_data(expected, 64, "PERSONALIZATION_VALUE", "CCA");
+                if personalization != expected {
+                    bail!("init data hash is different from that in CCA token");
+                }
+                VerifiedData::Bound(hex::encode(personalization))
             }
-        }
-
-        // Return Evidence parsed claim
-        let claims = cca_generate_parsed_claim(tcb)
-            .map_err(|e| anyhow!("error from CCA Verifier: {:?}", e))?;
-        Ok(vec![(claims, "cpu".to_string())])
+            InitDataHash::NotProvided => VerifiedData::NotProvided,
+        };
+        let report_data = VerifiedData::Bound(hex::encode(expected_report_data));
+        let claims = cca_generate_parsed_claim(tcb)?;
+        Ok(vec![VerificationResult {
+            claims,
+            init_data,
+            report_data,
+            eventlog: None,
+            tee_class: "cpu".to_string(),
+        }])
     }
 }
 
@@ -218,9 +219,6 @@ fn assemble_cca_evidence(
     let r: RealmClaims = serde_json::from_str(output.as_str())?;
     evidence.realm = r;
 
-    // Populate the init_data, report_data, and RIM claims with the expected values
-    evidence.init_data = b642hex(&evidence.realm.cca_realm_personalization_value)?;
-    evidence.report_data = b642hex(&evidence.realm.cca_realm_challenge)?;
     evidence.realm.cca_realm_initial_measurement =
         b642hex(&evidence.realm.cca_realm_initial_measurement)?;
 
@@ -232,9 +230,9 @@ fn b642hex(b64: &String) -> Result<String> {
     Ok(hex::encode(&buf))
 }
 
-fn cca_generate_parsed_claim(tcb: EvidenceClaimsSet) -> Result<TeeEvidenceParsedClaim> {
+fn cca_generate_parsed_claim(tcb: EvidenceClaimsSet) -> Result<serde_json::Value> {
     let v = serde_json::to_value(tcb).context("serializing CCA evidence claims into JSON")?;
-    Ok(v as TeeEvidenceParsedClaim)
+    Ok(v)
 }
 
 #[cfg(test)]
