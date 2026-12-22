@@ -156,7 +156,7 @@ fn verify_pcr_count(quote: &VtpmQuote) -> Result<()> {
     Ok(())
 }
 
-fn verify_nonce(quote: &VtpmQuote, expected_report_data: &[u8]) -> Result<()> {
+fn verify_nonce(quote: &VtpmQuote, expected_report_data: &[u8]) -> Result<VerifiedData> {
     let nonce = quote.nonce()?;
 
     debug!(
@@ -176,14 +176,14 @@ fn verify_nonce(quote: &VtpmQuote, expected_report_data: &[u8]) -> Result<()> {
 
     if nonce == padded_expected {
         debug!("TPM report_data verification completed successfully");
-        Ok(())
+        Ok(VerifiedData::Bound(hex::encode(nonce)))
     } else {
         debug!("Nonce and padded expected are different");
         bail!("TPM quote nonce doesn't match expected report_data")
     }
 }
 
-fn verify_init_data(expected: &InitDataHash, quote: &VtpmQuote) -> Result<()> {
+fn verify_init_data(expected: &InitDataHash, quote: &VtpmQuote) -> Result<VerifiedData> {
     match expected {
         InitDataHash::Value(expected_init_data_hash) => {
             debug!("Check the binding of PCR{INITDATA_PCR}");
@@ -200,7 +200,7 @@ fn verify_init_data(expected: &InitDataHash, quote: &VtpmQuote) -> Result<()> {
             let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
             let init_data_pcr = pcrs[INITDATA_PCR];
             if &digest == init_data_pcr {
-                Ok(())
+                Ok(VerifiedData::Bound(hex::encode(init_data_pcr)))
             } else {
                 bail!(format!(
                     "TPM PCR[{INITDATA_PCR}] doesn't match expected initdata hash"
@@ -209,23 +209,9 @@ fn verify_init_data(expected: &InitDataHash, quote: &VtpmQuote) -> Result<()> {
         }
         InitDataHash::NotProvided => {
             debug!("No expected value, skipping init_data verification");
-            Ok(())
+            Ok(VerifiedData::NotProvided)
         }
     }
-}
-
-fn extend_claim(claim: &mut TeeEvidenceParsedClaim, quote: &VtpmQuote) -> Result<()> {
-    let serde_json::Value::Object(map) = claim else {
-        bail!("failed to extend the claim, not an object");
-    };
-    let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
-    for (i, pcr) in pcrs.iter().enumerate() {
-        map.insert(
-            format!("pcr{:02}", i),
-            serde_json::Value::String(hex::encode(pcr)),
-        );
-    }
-    Ok(())
 }
 
 #[async_trait]
@@ -236,7 +222,7 @@ impl Verifier for TpmVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let guest_ev = serde_json::from_value::<Evidence>(evidence)
             .context("Failed to deserialize TPM Evidence")?;
 
@@ -264,34 +250,39 @@ impl Verifier for TpmVerifier {
         verify_pcrs(&quote)?;
 
         // 4. Verify nonce/report data
-        if let ReportData::Value(report_data) = expected_report_data {
-            verify_nonce(&quote, report_data)?;
-        }
+        let report_data = match expected_report_data {
+            ReportData::Value(data) => verify_nonce(&quote, data)?,
+            ReportData::NotProvided => VerifiedData::NotProvided,
+        };
 
         // 5. Verify init data hash
-        verify_init_data(expected_init_data_hash, &quote)?;
+        let init_data = verify_init_data(expected_init_data_hash, &quote)?;
 
         // 6. Replay the eventlog, if any, against the PCRs verified above
         let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
-        let ccel = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?;
+        let eventlog = verify_eventlog(guest_ev.cc_eventlog.as_deref(), &pcrs)?
+            .map(serde_json::to_value)
+            .transpose()?;
 
         // 7. Parse claims
-        let mut claims = parse_tee_evidence(&quote, &ak_public);
-        extend_claim(&mut claims, &quote)?;
-        crate::extend_eventlog_claim(&mut claims, ccel)?;
+        let claims = parse_tee_evidence(&quote, &ak_public);
 
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims,
+            eventlog,
+            init_data,
+            report_data,
+            tee_class: "cpu".to_string(),
+        }])
     }
 }
 
-pub fn parse_tee_evidence(quote: &VtpmQuote, ak_public: &str) -> TeeEvidenceParsedClaim {
-    let pcrs: Vec<&[u8; 32]> = quote.pcrs_sha256().collect();
-    let claims_map = json!({
-        "init_data": hex::encode(pcrs[INITDATA_PCR]),
-        "report_data": hex::encode(quote.nonce().unwrap_or_default()),
-        "ak_public": ak_public,
-    });
-    claims_map as TeeEvidenceParsedClaim
+pub fn parse_tee_evidence(quote: &VtpmQuote, ak_public: &str) -> serde_json::Value {
+    let mut claims = json!({"ak_public": ak_public});
+    for (i, pcr) in quote.pcrs_sha256().enumerate() {
+        claims[format!("pcr{i:02}")] = serde_json::Value::String(hex::encode(pcr));
+    }
+    claims
 }
 
 #[cfg(test)]
@@ -346,33 +337,9 @@ mod tests {
             .unwrap();
 
         let claims = parse_tee_evidence(&quote, &tpm_evidence.ak_public);
-
-        // Verify claims contain expected fields
-        assert!(
-            claims.get("init_data").is_some(),
-            "Claims should contain init_data"
-        );
-        assert!(
-            claims.get("report_data").is_some(),
-            "Claims should contain report_data"
-        );
         assert!(
             claims.get("ak_public").is_some(),
             "Claims should contain ak_public"
-        );
-
-        // Verify the values are hex-encoded strings
-        let init_data = claims.get("init_data").unwrap().as_str().unwrap();
-        let report_data = claims.get("report_data").unwrap().as_str().unwrap();
-        assert_eq!(
-            init_data.len(),
-            64,
-            "init_data should be 64 hex chars (32 bytes)"
-        );
-        assert_eq!(
-            report_data.len(),
-            128,
-            "report_data should be 128 hex chars (64 bytes)"
         );
     }
 
@@ -393,45 +360,34 @@ mod tests {
     const TPM_EVIDENCE_EVENTLOG: &str = include_str!("../../test_data/tpm_evidence_eventlog.json");
     const EVENTLOG_REPORT_DATA: &[u8] = b"hello";
 
-    async fn evaluate(
-        evidence: TeeEvidence,
-        report_data: &ReportData<'_>,
-    ) -> Result<TeeEvidenceParsedClaim> {
-        let mut claims = TpmVerifier::default()
-            .evaluate(evidence, report_data, &InitDataHash::NotProvided)
-            .await?;
-        Ok(claims.remove(0).0)
-    }
-
-    #[tokio::test]
-    async fn test_replays_the_eventlog_into_claims() {
-        let evidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
-        let claims = evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA))
-            .await
-            .unwrap();
-
-        let events = claims["uefi_event_logs"].as_array().unwrap();
-        assert_eq!(events.len(), 2);
-        assert!(events.iter().all(|event| event["index"] == 23));
-    }
-
-    #[tokio::test]
-    async fn test_evidence_without_an_eventlog_has_no_eventlog_claim() {
-        let evidence = serde_json::from_slice(TPM_EVIDENCE).unwrap();
-        let claims = evaluate(evidence, &ReportData::NotProvided).await.unwrap();
-
-        assert!(claims.get("uefi_event_logs").is_none());
+    #[rstest]
+    #[case::positive(TPM_EVIDENCE_EVENTLOG, true)]
+    fn ccel_matches_pcrs(#[case] evidence: &str, #[case] expected: bool) {
+        let evidence: Evidence = serde_json::from_str(evidence).unwrap();
+        let ccel = evidence.cc_eventlog.unwrap();
+        let pcrs = evidence.tpm_quote.parse_pcr_values().unwrap();
+        assert_eq!(verify_eventlog(Some(&ccel), &pcrs).is_ok(), expected);
     }
 
     #[rstest]
-    #[case(MAX_EVIDENCE_VERSION, true)]
-    #[case(MAX_EVIDENCE_VERSION + 1, false)]
+    #[case::positive(MAX_EVIDENCE_VERSION, TPM_EVIDENCE_EVENTLOG, true)]
+    #[case::negative(MAX_EVIDENCE_VERSION + 1, TPM_EVIDENCE_EVENTLOG, false)]
     #[tokio::test]
-    async fn test_checks_the_evidence_version(#[case] version: u32, #[case] expect_ok: bool) {
-        let mut evidence: TeeEvidence = serde_json::from_str(TPM_EVIDENCE_EVENTLOG).unwrap();
+    async fn test_checks_the_evidence_version(
+        #[case] version: u32,
+        #[case] evidence: &str,
+        #[case] expect_ok: bool,
+    ) {
+        let mut evidence: TeeEvidence = serde_json::from_str(evidence).unwrap();
         evidence["version"] = version.into();
 
-        let result = evaluate(evidence, &ReportData::Value(EVENTLOG_REPORT_DATA)).await;
+        let result = TpmVerifier::default()
+            .evaluate(
+                evidence,
+                &ReportData::Value(EVENTLOG_REPORT_DATA),
+                &InitDataHash::NotProvided,
+            )
+            .await;
         assert_eq!(result.is_ok(), expect_ok);
     }
 
