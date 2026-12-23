@@ -147,7 +147,7 @@ impl NvidiaAttestationReport {
 mod tests {
     use openssl::x509::X509;
 
-    use crate::nvidia::{HOPPER_SIGNATURE_LENGTH, report::NvidiaAttestationReport};
+    use crate::nvidia::{REPORT_SIGNATURE_LENGTH, report::NvidiaAttestationReport};
 
     #[test]
     fn test_verify_report_signature() {
@@ -156,13 +156,13 @@ mod tests {
         let report_vec = hex::decode(report_str).unwrap();
 
         let (report, report_size) =
-            NvidiaAttestationReport::decode(report_vec.as_slice(), &HOPPER_SIGNATURE_LENGTH)
+            NvidiaAttestationReport::decode(report_vec.as_slice(), &REPORT_SIGNATURE_LENGTH)
                 .unwrap();
 
         let signing_cert_bytes = include_bytes!("../../test_data/nvidia/hopper_signing_cert.pem");
         let signing_cert = X509::from_pem(signing_cert_bytes).unwrap();
 
-        let signed_data_size = report_size.checked_sub(HOPPER_SIGNATURE_LENGTH).unwrap();
+        let signed_data_size = report_size.checked_sub(REPORT_SIGNATURE_LENGTH).unwrap();
 
         let signed_data = report_vec.get(..signed_data_size).unwrap();
 
