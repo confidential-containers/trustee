@@ -7,8 +7,7 @@ mod compat;
 
 use self::compat::Evidence;
 use super::az_snp_vtpm::{
-    TpmQuote, extend_claim, verify_init_data, verify_tpm_nonce, verify_tpm_pcrs,
-    verify_tpm_signature, verify_user_data,
+    extend_claim, verify_tpm_nonce, verify_tpm_pcrs, verify_tpm_signature, verify_user_data,
 };
 use super::intel_dcap::quote::{Quote as TdQuote, parse_quote};
 use super::intel_dcap::{
@@ -16,7 +15,8 @@ use super::intel_dcap::{
     extend_using_custom_claims, pck::parse_platform_info,
 };
 use super::tdx::claims::generate_parsed_claim;
-use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use super::{TeeEvidence, VerificationResult, VerifiedData, Verifier};
+use crate::az_snp_vtpm::{get_pcrs, verify_init_data};
 use crate::tpm_eventlog::verify_eventlog;
 use crate::{InitDataHash, ReportData};
 use anyhow::{Context, Result, bail};
@@ -54,7 +54,7 @@ impl Verifier for AzTdxVtpm {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let ReportData::Value(expected_report_data) = expected_report_data else {
             bail!("unexpected empty report data");
         };
@@ -94,33 +94,26 @@ impl Verifier for AzTdxVtpm {
         if evidence.version() >= 2 {
             verify_user_data(&hcl_report, expected_report_data)?;
         }
-
         let pcrs = get_pcrs(&tpm_quote)?;
         let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        verify_init_data(expected_init_data_hash, &pcr_refs)?;
+        let init_data = verify_init_data(expected_init_data_hash, &pcr_refs)?;
 
-        let mut claim =
-            generate_parsed_claim(&td_quote, None, td_quote.mr_config_id(), &platform_info)?;
+        let mut claim = generate_parsed_claim(&td_quote, &platform_info)?;
         extend_claim(&mut claim, &tpm_quote)?;
         extend_using_custom_claims(&mut claim, custom_claims)?;
 
-        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
-        crate::extend_eventlog_claim(&mut claim, ccel)?;
+        let eventlog = verify_eventlog(evidence.cc_eventlog(), &pcr_refs)?
+            .map(serde_json::to_value)
+            .transpose()?;
 
-        Ok(vec![(claim, "cpu".to_string())])
+        Ok(vec![VerificationResult {
+            claims: claim,
+            eventlog,
+            init_data,
+            report_data: VerifiedData::Bound(hex::encode(expected_report_data)),
+            tee_class: "cpu".to_string(),
+        }])
     }
-}
-
-fn get_pcrs(tpm_quote: &TpmQuote) -> Result<Vec<[u8; 32]>> {
-    tpm_quote
-        .pcrs
-        .iter()
-        .map(|p| {
-            p.as_slice()
-                .try_into()
-                .context("Invalid PCR length, expected 32 bytes")
-        })
-        .collect()
 }
 
 fn verify_hcl_var_data(hcl_report: &HclReport, td_quote: &TdQuote) -> Result<()> {
@@ -135,6 +128,7 @@ fn verify_hcl_var_data(hcl_report: &HclReport, td_quote: &TdQuote) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::az_snp_vtpm::TpmQuote;
     use rstest::rstest;
 
     const REPORT: &[u8; 2600] = include_bytes!("../../test_data/az-tdx-vtpm/hcl-report.bin");
@@ -166,8 +160,12 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
-        assert!(claims_values["report_data"] == "6368616c6c656e6765");
+        assert_eq!(claims[0].init_data, VerifiedData::NotProvided);
+        assert_eq!(
+            claims[0].report_data,
+            VerifiedData::Bound(hex::encode(REPORT_DATA))
+        );
+        let claims_values = &claims[0].claims;
         assert!(
             claims_values["tpm"]["pcr00"]
                 == "782b20b10f55cc46e2142cc2145d548698073e5beb82752c8d7f9279f0d8a273"

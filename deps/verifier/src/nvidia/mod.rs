@@ -184,9 +184,7 @@ fn check_nonce_match(claims: &Value, endpoint: &str) -> Result<()> {
 
 /// Check if a set of device claims constitutes a PPCIE configuration.
 /// If so, return claims describing the PPCIE topology.
-fn validate_ppcie(
-    all_devices_claims: Vec<(TeeEvidenceParsedClaim, TeeClass)>,
-) -> Result<TeeEvidenceParsedClaim> {
+fn validate_ppcie(all_devices_claims: Vec<(Value, TeeClass)>) -> Result<Value> {
     if all_devices_claims.len() != 12 {
         bail!("PPCIE requires 12 devices.");
     }
@@ -287,7 +285,7 @@ impl Nvidia {
         expected_nonce_vec: Vec<u8>,
         config: &NvidiaRemoteVerifierConfig,
         jwks: &NrasJwks,
-    ) -> Result<(TeeEvidenceParsedClaim, String)> {
+    ) -> Result<(Value, String)> {
         let b64_engine = base64::engine::general_purpose::STANDARD;
 
         let (tee_class, endpoint) = match device.arch {
@@ -357,7 +355,7 @@ impl Nvidia {
         &self,
         device: NvDeviceReportAndCert,
         expected_nonce_vec: Vec<u8>,
-    ) -> Result<(TeeEvidenceParsedClaim, String)> {
+    ) -> Result<(Value, String)> {
         // Only Hopper GPU is supported for local verification.
         if device.arch != Architecture::Hopper {
             bail!("Device architecture not supported");
@@ -392,7 +390,7 @@ impl Nvidia {
         let value = serde_json::to_value(device_claims)
             .context("serializing NVIDIA evidence claims into JSON")?;
 
-        Ok((value as TeeEvidenceParsedClaim, "gpu".to_string()))
+        Ok((value, "gpu".to_string()))
     }
 }
 
@@ -403,11 +401,11 @@ impl Verifier for Nvidia {
         &self,
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
-        _expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+        expected_init_data_hash: &InitDataHash,
+    ) -> Result<Vec<VerificationResult>> {
         let devices: NvDeviceEvidence = serde_json::from_value(evidence)
             .context("Failed to deserialize the NVIDIA device evidence")?;
-        let mut all_devices_claims: Vec<(TeeEvidenceParsedClaim, String)> = Vec::new();
+        let mut all_devices_claims: Vec<(Value, String)> = Vec::new();
 
         let ReportData::Value(expected_nonce) = expected_report_data else {
             bail!("Nvidia report data not provided");
@@ -415,6 +413,7 @@ impl Verifier for Nvidia {
         let expected_nonce_vec: Vec<u8> =
             regularize_data(expected_nonce, SPDM_NONCE_SIZE, "REPORT_DATA", "NVIDIA");
 
+        let report_data = hex::encode(&expected_nonce_vec);
         match &self.verifier_type {
             NvidiaVerifierTypeInternal::Local => {
                 for device in devices.device_evidence_list {
@@ -458,7 +457,16 @@ impl Verifier for Nvidia {
             all_devices_claims.push((ppcie_claims, "ppcie".to_string()));
         }
 
-        Ok(all_devices_claims)
+        Ok(all_devices_claims
+            .into_iter()
+            .map(|(claims, tee_class)| VerificationResult {
+                claims,
+                eventlog: None,
+                init_data: expected_init_data_hash.unsupported(),
+                report_data: VerifiedData::Bound(report_data.clone()),
+                tee_class,
+            })
+            .collect())
     }
 }
 

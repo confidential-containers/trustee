@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-//! This module helps parse all fields inside a TDX Quote and CCEL and
-//! serialize them into a JSON. The format will look like example available in test data:
+//! Parse TDX quote and platform claims into JSON. See the example in
 //! ./test_data/parse_tdx_claims_expected.json
 
 use anyhow::{Result, bail};
@@ -12,12 +11,9 @@ use bitflags::{Flags, bitflags};
 use serde_json::{Map, Value};
 
 use crate::intel_dcap::quote::Quote;
-use crate::{
-    TeeEvidenceParsedClaim,
-    intel_dcap::{
-        pck::PlatformInfo,
-        quote::{QuoteV5Body, QuoteV5Type},
-    },
+use crate::intel_dcap::{
+    pck::PlatformInfo,
+    quote::{QuoteV5Body, QuoteV5Type},
 };
 
 macro_rules! body_field {
@@ -44,7 +40,6 @@ impl Quote<'_> {
     body_field!(rtmr_3);
     body_field!(td_attributes);
 }
-use eventlog::CcEventLog;
 
 macro_rules! parse_claim {
     ($map_name: ident, $key_name: literal, $field: ident) => {
@@ -58,13 +53,11 @@ macro_rules! parse_claim {
     };
 }
 
-/// `init_data` is the value of the `init_data` claim.
+/// Generate the quote and platform claims.
 pub fn generate_parsed_claim(
     quote: &Quote,
-    cc_eventlog: Option<CcEventLog>,
-    init_data: &[u8],
     platform_info: &PlatformInfo,
-) -> Result<TeeEvidenceParsedClaim> {
+) -> Result<serde_json::Value> {
     let mut quote_map = Map::new();
     let mut quote_body = Map::new();
     let mut quote_header = Map::new();
@@ -171,26 +164,14 @@ pub fn generate_parsed_claim(
 
     let mut claims = Map::new();
 
-    // Claims from EventLog.
-    if let Some(ccel) = cc_eventlog {
-        let result = serde_json::to_value(ccel.clone().log)?;
-        claims.insert("uefi_event_logs".to_string(), result);
-    }
-
     parse_claim!(claims, "quote", quote_map);
     parse_claim!(claims, "td_attributes", td_attributes);
-
-    parse_claim!(claims, "report_data", quote.report_data());
-    claims.insert(
-        "init_data".to_string(),
-        serde_json::Value::String(hex::encode(init_data)),
-    );
 
     if let Some(piid) = platform_info.platform_instance_id {
         parse_claim!(claims, "platform_instance_id", &piid[..]);
     }
 
-    Ok(Value::Object(claims) as TeeEvidenceParsedClaim)
+    Ok(Value::Object(claims))
 }
 
 bitflags! {
@@ -311,21 +292,16 @@ mod tests {
 
     use super::{TdShimPlatformConfigInfo, generate_parsed_claim};
 
-    use eventlog::CcEventLog;
     use rstest::rstest;
 
     #[test]
     fn parse_tdx_claims() {
         let quote_bin = std::fs::read("./test_data/tdx_quote_4.dat").expect("read quote failed");
-        let ccel_bin = std::fs::read("./test_data/CCEL_data").expect("read ccel failed");
         let quote = parse_quote(&quote_bin).expect("parse quote");
-        let ccel = CcEventLog::try_from(ccel_bin).expect("parse ccel");
         let platform_info =
             parse_platform_info(quote.cert_data().qe_certification_data.certificates)
                 .expect("parse platform info");
-        let claims =
-            generate_parsed_claim(&quote, Some(ccel), quote.mr_config_id(), &platform_info)
-                .expect("parse claim failed");
+        let claims = generate_parsed_claim(&quote, &platform_info).expect("parse claim failed");
         let expected_json_str =
             std::fs::read_to_string("./test_data/parse_tdx_claims_expected.json")
                 .expect("read expected json output failed");
@@ -336,16 +312,14 @@ mod tests {
     }
 
     #[test]
-    fn init_data_claim_uses_the_given_value() {
+    fn quote_preserves_mr_config_id() {
         let quote_bin = std::fs::read("./test_data/tdx_quote_4.dat").expect("read quote failed");
         let quote = parse_quote(&quote_bin).expect("parse quote");
         let platform_info =
             parse_platform_info(quote.cert_data().qe_certification_data.certificates)
                 .expect("parse platform info");
-        let claims = generate_parsed_claim(&quote, None, &[7; 48], &platform_info)
-            .expect("parse claim failed");
+        let claims = generate_parsed_claim(&quote, &platform_info).expect("parse claim failed");
 
-        assert_eq!(claims["init_data"], hex::encode([7; 48]));
         assert_eq!(
             claims["quote"]["body"]["mr_config_id"],
             hex::encode(quote.mr_config_id())

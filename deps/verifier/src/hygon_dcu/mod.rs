@@ -11,7 +11,7 @@ use serde_json::json;
 use tracing::{instrument, warn};
 
 use crate::{
-    InitDataHash, ReportData, TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier,
+    InitDataHash, ReportData, TeeEvidence, VerificationResult, VerifiedData, Verifier,
     regularize_data,
 };
 
@@ -33,7 +33,7 @@ impl Verifier for HygonDcuVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let tee_evidence = serde_json::from_value::<DcuEvidence>(evidence)?;
 
         let expected_report_data = match expected_report_data {
@@ -67,9 +67,14 @@ impl Verifier for HygonDcuVerifier {
                         "sig_usage": format!("{:x}", report.body.sig_usage),
                         "sig_algo": format!("{:x}", report.body.sig_algo),
                     },
-                    "report_data": hex::encode(report.body.user_data),
                 });
-                (value, HYGON_DCU_TEE_CLASS.to_string())
+                VerificationResult {
+                    claims: value,
+                    eventlog: None,
+                    init_data: expected_init_data_hash.unsupported(),
+                    report_data: VerifiedData::Bound(hex::encode(report.body.user_data)),
+                    tee_class: HYGON_DCU_TEE_CLASS.to_string(),
+                }
             })
             .collect();
         Ok(claims)

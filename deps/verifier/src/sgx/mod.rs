@@ -18,7 +18,7 @@ use super::intel_dcap::{
     quote::{Quote, parse_quote},
 };
 use super::{InitDataHash, ReportData, regularize_data};
-use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use super::{TeeEvidence, VerificationResult, VerifiedData, Verifier};
 
 mod claims;
 
@@ -49,14 +49,14 @@ impl Verifier for SgxVerifier {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let tee_evidence =
             serde_json::from_value::<SgxEvidence>(evidence).context("Deserialize Quote failed.")?;
 
         debug!("evidence: {}", serde_json::to_string(&tee_evidence)?);
 
         let pcs = self.config.pcs()?;
-        let claims = verify_evidence(
+        let res = verify_evidence(
             expected_report_data,
             expected_init_data_hash,
             tee_evidence,
@@ -65,7 +65,7 @@ impl Verifier for SgxVerifier {
         .await
         .context("SGX Verifier")?;
 
-        Ok(vec![(claims, "cpu".to_string())])
+        Ok(vec![res])
     }
 }
 
@@ -74,7 +74,7 @@ async fn verify_evidence(
     expected_init_data_hash: &InitDataHash<'_>,
     evidence: SgxEvidence,
     pcs: &impl CollateralService,
-) -> Result<TeeEvidenceParsedClaim> {
+) -> Result<VerificationResult> {
     if evidence.quote.is_empty() {
         bail!("SGX Quote is empty.");
     }
@@ -99,27 +99,42 @@ async fn verify_evidence(
         Quote::V3 { body, .. } => (body.report_data, body.config_id),
         _ => bail!("expected SGX quote (v3), got non-SGX quote"),
     };
-    if let ReportData::Value(expected_report_data) = expected_report_data {
-        debug!("Check the binding of REPORT_DATA.");
-        let expected_report_data = regularize_data(expected_report_data, 64, "REPORT_DATA", "SGX");
-        if expected_report_data != report_data {
-            bail!("REPORT_DATA is different from that in SGX Quote");
+    let report_data = match expected_report_data {
+        ReportData::Value(expected_report_data) => {
+            debug!("Check the binding of REPORT_DATA.");
+            let expected_report_data =
+                regularize_data(expected_report_data, 64, "REPORT_DATA", "SGX");
+            if expected_report_data != report_data {
+                bail!("REPORT_DATA is different from that in SGX Quote");
+            }
+            VerifiedData::Bound(hex::encode(report_data))
         }
-    }
+        ReportData::NotProvided => VerifiedData::NotProvided,
+    };
 
-    if let InitDataHash::Value(expected_init_data_hash) = expected_init_data_hash {
-        debug!("Check the binding of CONFIGID.");
-        let expected_init_data_hash =
-            regularize_data(expected_init_data_hash, 64, "CONFIGID", "SGX");
-        if expected_init_data_hash != config_id {
-            bail!("CONFIGID is different from that in SGX Quote");
+    let init_data = match expected_init_data_hash {
+        InitDataHash::Value(expected_init_data_hash) => {
+            debug!("Check the binding of CONFIGID.");
+            let expected_init_data_hash =
+                regularize_data(expected_init_data_hash, 64, "CONFIGID", "SGX");
+            if expected_init_data_hash != config_id {
+                bail!("CONFIGID is different from that in SGX Quote");
+            }
+            VerifiedData::Bound(hex::encode(config_id))
         }
-    }
+        InitDataHash::NotProvided => VerifiedData::NotProvided,
+    };
 
     let mut claim = claims::generate_parsed_claims(&quote, &platform_info)?;
     extend_using_custom_claims(&mut claim, custom_claims)?;
 
-    Ok(claim)
+    Ok(VerificationResult {
+        claims: claim,
+        eventlog: None,
+        init_data,
+        report_data,
+        tee_class: "cpu".into(),
+    })
 }
 
 #[cfg(test)]

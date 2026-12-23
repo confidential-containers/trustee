@@ -8,7 +8,6 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-use super::TeeEvidenceParsedClaim;
 use super::eat::DetachedEat;
 use crate::nvidia::NrasJwks;
 
@@ -50,7 +49,7 @@ impl NrasResponse {
     /// For now, provide all the claims from verifier
     /// usings their original names. This may be refined
     /// in the future.
-    pub fn claims(&self) -> Result<TeeEvidenceParsedClaim> {
+    pub fn claims(&self) -> Result<serde_json::Value> {
         self.eat
             .claims()?
             .pop()

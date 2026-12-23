@@ -11,6 +11,7 @@ use kbs_types::Tee;
 use serde::Serialize;
 use serde_json::Value;
 use serde_variant::to_variant_name;
+use verifier::{VerificationResult, VerifiedData};
 
 /// EAR draft-04 verifier-authority claims (`ear_verifier_claims`).
 ///
@@ -78,72 +79,57 @@ pub struct TransformedClaims {
     tee: Tee,
 }
 
+/// Only expose parsed input when the verifier reports a binding.
+/// A bound digest can exist without plaintext.
+fn bound_claims(binding: VerifiedData, parsed: Value) -> (Option<String>, Option<Value>) {
+    match binding {
+        VerifiedData::Bound(raw) => (Some(raw), (!parsed.is_null()).then_some(parsed)),
+        VerifiedData::Unsupported | VerifiedData::NotProvided => (None, None),
+    }
+}
+
 impl TransformedClaims {
-    /// Split verifier output into attester raw strings and verifier-parsed JSON.
-    ///
-    /// 1. If `input_claims` contains `init_data` (hash validated by the
-    ///    verifier), keep the raw string and the parsed `init_data_claims`.
-    /// 2. Same for `report_data` / `runtime_data_claims` (optional
-    ///    `additional-evidence` stripped when `verbose` is false).
-    /// 3. Remaining claims stay under the TEE name in policy input, and under
-    ///    `claims` (with `tee` set) on the issued EAR token.
-    ///
-    /// The verifier yields `Value::Null` for the parsed claims when only a
-    /// digest (or raw bytes) was supplied and there was no plaintext to bind.
-    /// Those are dropped here so that consumers see an absent key rather than
-    /// an explicit `null`.
+    /// Separate evidence fields from the parsed inputs they authenticate.
     pub fn new(
-        mut input_claims: Value,
+        result: VerificationResult,
         init_data_claims: Value,
-        mut runtime_data_claims: Value,
+        runtime_data_claims: Value,
         tee: Tee,
         verbose: bool,
     ) -> Result<Self> {
-        let mut init_data = None;
-        let mut report_data = None;
-        let mut parsed_init_data = None;
-        let mut parsed_runtime_data = None;
+        let VerificationResult {
+            mut claims,
+            eventlog,
+            init_data,
+            report_data,
+            ..
+        } = result;
 
-        if let Some(claims_map) = input_claims.as_object_mut() {
-            if let Some(value) = claims_map.remove("init_data") {
-                init_data = Some(
-                    value
-                        .as_str()
-                        .context("init_data claim must be a string")?
-                        .to_string(),
-                );
-                parsed_init_data = (!init_data_claims.is_null()).then_some(init_data_claims);
-            }
+        // Existing policies and EAR consumers expect the log under the TEE claims.
+        if let Some(events) = eventlog {
+            claims
+                .as_object_mut()
+                .context("TEE claims must be an object to include UEFI event logs")?
+                .insert("uefi_event_logs".into(), events);
+        }
 
-            if let Some(value) = claims_map.remove("report_data") {
-                report_data = Some(
-                    value
-                        .as_str()
-                        .context("report_data claim must be a string")?
-                        .to_string(),
-                );
+        let (init_data, init_data_claims) = bound_claims(init_data, init_data_claims);
+        let (report_data, mut runtime_data_claims) = bound_claims(report_data, runtime_data_claims);
 
-                // When attesting environments with lots of devices, the additional
-                // evidence can create a token that is very large. This can overwhelm
-                // the header size limitation of some http servers (including the KBS).
-                // If verbose is false, don't include the additional evidence.
-                if !verbose {
-                    runtime_data_claims
-                        .as_object_mut()
-                        .and_then(|map| map.remove("additional-evidence"));
-                }
-
-                parsed_runtime_data =
-                    (!runtime_data_claims.is_null()).then_some(runtime_data_claims);
-            }
+        // When attesting environments with lots of devices, the additional
+        // evidence can create a token that is very large. This can overwhelm
+        // the header size limitation of some http servers (including the KBS).
+        // If verbose is false, don't include the additional evidence.
+        if !verbose && let Some(Value::Object(data)) = &mut runtime_data_claims {
+            data.remove("additional-evidence");
         }
 
         Ok(Self {
             init_data,
             report_data,
-            init_data_claims: parsed_init_data,
-            runtime_data_claims: parsed_runtime_data,
-            tee_claims: input_claims,
+            init_data_claims,
+            runtime_data_claims,
+            tee_claims: claims,
             tee,
         })
     }
@@ -247,15 +233,25 @@ mod tests {
                     "xfam": "e742060000000000"
                 }
             },
-            "report_data": "7c71fe2c86eff65a7cf8dbc22b3275689fd0464a267baced1bf94fc1324656aeb755da3d44d098c0c87382f3a5f85b45c8a28fee1d3bdb38342bf96671501429",
-            "init_data": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
         });
 
+        let verification_result = VerificationResult {
+            claims: json,
+            eventlog: None,
+            init_data: VerifiedData::Bound("000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000".into()),
+            report_data: VerifiedData::Bound("7c71fe2c86eff65a7cf8dbc22b3275689fd0464a267baced1bf94fc1324656aeb755da3d44d098c0c87382f3a5f85b45c8a28fee1d3bdb38342bf96671501429".into()),
+            tee_class: "cpu".into(),
+        };
         let init_data_claims = Value::String("".to_string());
         let runtime_data_claims = Value::String("".to_string());
-        let transformed =
-            TransformedClaims::new(json, init_data_claims, runtime_data_claims, Tee::Tdx, true)
-                .expect("transform failed");
+        let transformed = TransformedClaims::new(
+            verification_result,
+            init_data_claims,
+            runtime_data_claims,
+            Tee::Tdx,
+            true,
+        )
+        .expect("transform failed");
 
         let expected_policy_input = json!({
             "tdx": {
@@ -341,17 +337,30 @@ mod tests {
             "svn": "1"
         });
 
-        let transformed =
-            TransformedClaims::new(json, Value::Null, Value::Null, Tee::Sample, true).unwrap();
+        let verification_result = VerificationResult {
+            claims: json,
+            eventlog: None,
+            init_data: VerifiedData::NotProvided,
+            report_data: VerifiedData::NotProvided,
+            tee_class: "cpu".into(),
+        };
+        let transformed = TransformedClaims::new(
+            verification_result,
+            Value::Null,
+            Value::Null,
+            Tee::Sample,
+            true,
+        )
+        .unwrap();
 
         let policy_input: Value =
             serde_json::from_str(&transformed.policy_input_json().unwrap()).unwrap();
         let policy_input = policy_input.as_object().unwrap();
+        // both initdata and report_data are now bound, thus no claims.
         assert!(!policy_input.contains_key("init_data_claims"));
         assert!(!policy_input.contains_key("runtime_data_claims"));
-        // The raw attester values are still reported.
-        assert!(policy_input.contains_key("init_data"));
-        assert!(policy_input.contains_key("report_data"));
+        assert!(!policy_input.contains_key("init_data"));
+        assert!(!policy_input.contains_key("report_data"));
 
         let verifier = transformed.verifier_claims().into_raw_map().unwrap();
         assert!(!verifier.contains_key("init_data"));
@@ -362,8 +371,8 @@ mod tests {
             .unwrap()
             .into_raw_map()
             .unwrap();
-        assert!(attester.contains_key("init_data"));
-        assert!(attester.contains_key("report_data"));
+        assert!(!attester.contains_key("init_data"));
+        assert!(!attester.contains_key("report_data"));
         assert_eq!(
             attester.get("tee"),
             Some(&RawValue::String("sample".into()))

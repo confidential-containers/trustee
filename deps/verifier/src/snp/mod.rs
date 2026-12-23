@@ -380,7 +380,7 @@ impl Verifier for Snp {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let SnpEvidence {
             attestation_report: report,
             cert_chain,
@@ -511,33 +511,47 @@ impl Verifier for Snp {
         }
 
         // Verify expected data
-        if let ReportData::Value(expected_report_data) = expected_report_data {
-            debug!("Check the binding of REPORT_DATA.");
-            let expected_report_data: Vec<u8> =
-                regularize_data(expected_report_data, 64, "REPORT_DATA", "SNP");
+        let report_data = match expected_report_data {
+            ReportData::Value(expected_report_data) => {
+                debug!("Check the binding of REPORT_DATA.");
+                let expected_report_data: Vec<u8> =
+                    regularize_data(expected_report_data, 64, "REPORT_DATA", "SNP");
 
-            if expected_report_data != report.report_data.to_vec() {
-                warn!(
-                    "Report data mismatch. Given: {}, Expected: {}",
-                    hex::encode(report.report_data),
-                    hex::encode(expected_report_data)
-                );
-                bail!("Report Data Mismatch");
+                if expected_report_data != report.report_data.to_vec() {
+                    warn!(
+                        "Report data mismatch. Given: {}, Expected: {}",
+                        hex::encode(report.report_data),
+                        hex::encode(expected_report_data)
+                    );
+                    bail!("Report Data Mismatch");
+                }
+                VerifiedData::Bound(hex::encode(report.report_data))
             }
+            ReportData::NotProvided => VerifiedData::NotProvided,
         };
 
-        if let InitDataHash::Value(expected_init_data_hash) = expected_init_data_hash {
-            debug!("Check the binding of HOST_DATA.");
-            let expected_init_data_hash =
-                regularize_data(expected_init_data_hash, 32, "HOST_DATA", "SNP");
-            if expected_init_data_hash != report.host_data.to_vec() {
-                bail!("Host Data Mismatch");
+        let init_data = match expected_init_data_hash {
+            InitDataHash::Value(expected_init_data_hash) => {
+                debug!("Check the binding of HOST_DATA.");
+                let expected_init_data_hash =
+                    regularize_data(expected_init_data_hash, 32, "HOST_DATA", "SNP");
+                if expected_init_data_hash != report.host_data.to_vec() {
+                    bail!("Host Data Mismatch");
+                }
+                VerifiedData::Bound(hex::encode(report.host_data))
             }
-        }
+            InitDataHash::NotProvided => VerifiedData::NotProvided,
+        };
 
-        let claims_map = parse_tee_evidence(&report);
-        let json = json!(claims_map);
-        Ok(vec![(json, "cpu".to_string())])
+        let claims = parse_tee_evidence(&report);
+
+        Ok(vec![VerificationResult {
+            init_data,
+            report_data,
+            claims,
+            eventlog: None,
+            tee_class: "cpu".to_string(),
+        }])
     }
 }
 
@@ -633,7 +647,7 @@ pub(crate) fn verify_report_tcb(
 /// Parses the attestation report and extracts the TEE evidence claims.
 /// Returns a JSON-formatted map of parsed claims.
 /// Note: Uses hex encoding for consistency with other verifiers (TDX, SGX, vTPM).
-pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParsedClaim {
+pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> serde_json::Value {
     let mut claims_map = json!({
         // policy fields
         "policy_abi_major": report.policy.abi_major(),
@@ -659,8 +673,6 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
 
         // measurements
         "measurement": hex::encode(report.measurement),
-        "report_data": hex::encode(report.report_data),
-        "init_data": hex::encode(report.host_data),
         "host_data": hex::encode(report.host_data),
 
         // platform identity
@@ -675,7 +687,7 @@ pub(crate) fn parse_tee_evidence(report: &AttestationReport) -> TeeEvidenceParse
         claims_map["launch_tcb_microcode"] = json!(report.launch_tcb.microcode);
     }
 
-    claims_map as TeeEvidenceParsedClaim
+    claims_map
 }
 
 /// Extracts the common name (CN) from the subject name of a certificate.
@@ -1086,8 +1098,6 @@ mod tests {
 
         // Extract the key fields that should be hex-encoded
         let measurement = claims.get("measurement").and_then(|v| v.as_str()).unwrap();
-        let report_data = claims.get("report_data").and_then(|v| v.as_str()).unwrap();
-        let init_data = claims.get("init_data").and_then(|v| v.as_str()).unwrap();
         let chip_id = claims.get("chip_id").and_then(|v| v.as_str()).unwrap();
 
         // Verify they are valid hex strings by checking:
@@ -1105,25 +1115,6 @@ mod tests {
             "measurement should only contain hex digits"
         );
 
-        // report_data is 64 bytes -> 128 hex chars
-        assert_eq!(
-            report_data.len(),
-            128,
-            "report_data should be 128 hex characters"
-        );
-        assert!(
-            report_data.chars().all(|c| c.is_ascii_hexdigit()),
-            "report_data should only contain hex digits"
-        );
-
-        // init_data (host_data) is 32 bytes -> 64 hex chars
-        assert_eq!(init_data.len(), 64, "init_data should be 64 hex characters");
-        assert!(
-            init_data.chars().all(|c| c.is_ascii_hexdigit()),
-            "init_data should only contain hex digits"
-        );
-        assert_eq!(claims["host_data"], init_data);
-
         // chip_id is 64 bytes -> 128 hex chars
         assert_eq!(chip_id.len(), 128, "chip_id should be 128 hex characters");
         assert!(
@@ -1133,8 +1124,6 @@ mod tests {
 
         // Verify we can decode them back to bytes (confirms valid hex encoding)
         hex::decode(measurement).expect("measurement should be valid hex");
-        hex::decode(report_data).expect("report_data should be valid hex");
-        hex::decode(init_data).expect("init_data should be valid hex");
         hex::decode(chip_id).expect("chip_id should be valid hex");
     }
 

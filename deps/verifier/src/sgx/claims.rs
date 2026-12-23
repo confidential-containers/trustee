@@ -41,7 +41,6 @@
 use anyhow::{Result, bail};
 use serde_json::{Map, Value};
 
-use crate::TeeEvidenceParsedClaim;
 use crate::intel_dcap::pck::PlatformInfo;
 use crate::intel_dcap::quote::Quote;
 
@@ -60,7 +59,7 @@ macro_rules! parse_claim {
 pub fn generate_parsed_claims(
     quote: &Quote,
     platform_info: &PlatformInfo,
-) -> Result<TeeEvidenceParsedClaim> {
+) -> Result<serde_json::Value> {
     let Quote::V3 { header, body, .. } = quote else {
         bail!("expected SGX v3 quote");
     };
@@ -99,14 +98,12 @@ pub fn generate_parsed_claims(
     let mut claims = Map::new();
     parse_claim!(claims, "header", quote_header);
     parse_claim!(claims, "body", quote_body);
-    parse_claim!(claims, "report_data", body.report_data);
-    parse_claim!(claims, "init_data", body.config_id);
 
     if let Some(piid) = platform_info.platform_instance_id {
         parse_claim!(claims, "platform_instance_id", &piid[..]);
     }
 
-    Ok(Value::Object(claims) as TeeEvidenceParsedClaim)
+    Ok(Value::Object(claims))
 }
 
 #[cfg(test)]
@@ -155,8 +152,6 @@ mod tests {
                 "isv_family_id": "00000000000000000000000000000000",
                 "report_data": "74657374000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
             },
-            "report_data": "74657374000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-            "init_data": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
             "platform_instance_id": "c8c0cfb23d3dd90b06d55c0641693a7a"
         });
 

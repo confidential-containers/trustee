@@ -6,7 +6,7 @@
 pub(crate) mod compat;
 
 use self::compat::Evidence;
-use super::{TeeClass, TeeEvidence, TeeEvidenceParsedClaim, Verifier};
+use super::{TeeEvidence, VerificationResult, VerifiedData, Verifier};
 use crate::snp::{
     CERT_CHAINS, HW_ID_OID, LOADER_SPL_OID, SNP_SPL_OID, TEE_SPL_OID, UCODE_SPL_OID,
     get_common_name, get_oid_int, get_oid_octets, get_processor_generation,
@@ -63,7 +63,7 @@ pub enum CertError {
     Anyhow(#[from] anyhow::Error),
 }
 
-pub(crate) fn extend_claim(claim: &mut TeeEvidenceParsedClaim, tpm_quote: &TpmQuote) -> Result<()> {
+pub(crate) fn extend_claim(claim: &mut Value, tpm_quote: &TpmQuote) -> Result<()> {
     let attest = Attest::unmarshall(&tpm_quote.message).context("Failed to parse TPM message")?;
     let AttestInfo::Quote { info } = attest.attested() else {
         bail!("TPM attestation is not a quote");
@@ -100,13 +100,6 @@ pub(crate) fn extend_claim(claim: &mut TeeEvidenceParsedClaim, tpm_quote: &TpmQu
     };
 
     map.insert("tpm".to_string(), Value::Object(tpm_values));
-
-    if let Some(pcr) = pcr_map.get(&INITDATA_PCR) {
-        map.insert("init_data".into(), Value::String(hex::encode(pcr)));
-    }
-
-    let nonce = extract_nonce(&tpm_quote.message)?;
-    map.insert("report_data".into(), Value::String(hex::encode(nonce)));
     Ok(())
 }
 
@@ -167,7 +160,7 @@ impl Verifier for AzSnpVtpm {
         evidence: TeeEvidence,
         expected_report_data: &ReportData,
         expected_init_data_hash: &InitDataHash,
-    ) -> Result<Vec<(TeeEvidenceParsedClaim, TeeClass)>> {
+    ) -> Result<Vec<VerificationResult>> {
         let ReportData::Value(expected_report_data) = expected_report_data else {
             bail!("unexpected empty report data");
         };
@@ -218,18 +211,24 @@ impl Verifier for AzSnpVtpm {
 
         let pcrs = get_pcrs(tpm_quote)?;
         let pcr_refs: Vec<&[u8; 32]> = pcrs.iter().collect();
-        verify_init_data(expected_init_data_hash, &pcr_refs)?;
+        let init_data = verify_init_data(expected_init_data_hash, &pcr_refs)?;
 
         let mut claim = parse_tee_evidence_az(&snp_report);
         extend_claim(&mut claim, tpm_quote)?;
-        let ccel = verify_eventlog(evidence.cc_eventlog(), &tpm_quote.pcrs)?;
-        crate::extend_eventlog_claim(&mut claim, ccel)?;
-
-        Ok(vec![(claim, "cpu".to_string())])
+        let eventlog = verify_eventlog(evidence.cc_eventlog(), &pcr_refs)?
+            .map(serde_json::to_value)
+            .transpose()?;
+        Ok(vec![VerificationResult {
+            claims: claim,
+            eventlog,
+            init_data,
+            report_data: VerifiedData::Bound(hex::encode(expected_report_data)),
+            tee_class: "cpu".into(),
+        }])
     }
 }
 
-fn get_pcrs(tpm_quote: &TpmQuote) -> Result<Vec<[u8; 32]>> {
+pub(crate) fn get_pcrs(tpm_quote: &TpmQuote) -> Result<Vec<[u8; 32]>> {
     tpm_quote
         .pcrs
         .iter()
@@ -348,10 +347,13 @@ fn verify_report_signature(report: &AttestationReport, vcek: &Vcek) -> Result<()
     Ok(())
 }
 
-pub(crate) fn verify_init_data(expected: &InitDataHash, pcrs: &[&[u8; 32]]) -> Result<()> {
+pub(crate) fn verify_init_data(
+    expected: &InitDataHash,
+    pcrs: &[&[u8; 32]],
+) -> Result<VerifiedData> {
     let InitDataHash::Value(expected_init_data_hash) = expected else {
         debug!("No expected value, skipping init_data verification");
-        return Ok(());
+        return Ok(VerifiedData::NotProvided);
     };
 
     debug!("Check the binding of PCR{INITDATA_PCR}");
@@ -369,13 +371,13 @@ pub(crate) fn verify_init_data(expected: &InitDataHash, pcrs: &[&[u8; 32]]) -> R
     if &digest != init_data_pcr {
         bail!("Expected init_data digest is different from the content of PCR{INITDATA_PCR}");
     }
-    Ok(())
+    Ok(VerifiedData::Bound(hex::encode(init_data_pcr)))
 }
 
 /// Parses the attestation report and extracts the TEE evidence claims.
 /// Returns a JSON-formatted map of parsed claims.
-pub(crate) fn parse_tee_evidence_az(report: &AttestationReport) -> TeeEvidenceParsedClaim {
-    let claims_map = json!({
+pub(crate) fn parse_tee_evidence_az(report: &AttestationReport) -> Value {
+    json!({
         // policy fields
         "policy_abi_major": format!("{}",report.policy.abi_major()),
         "policy_abi_minor": format!("{}", report.policy.abi_minor()),
@@ -396,18 +398,14 @@ pub(crate) fn parse_tee_evidence_az(report: &AttestationReport) -> TeeEvidencePa
 
         // measurements
         "measurement": format!("{}", STANDARD.encode(report.measurement)),
-        "report_data": format!("{}", STANDARD.encode(report.report_data)),
-        "init_data": format!("{}", STANDARD.encode(report.host_data)),
-    });
-
-    claims_map as TeeEvidenceParsedClaim
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::extend_eventlog_claim;
     use crate::tpm_eventlog::DRTM_SEED;
+
+    use super::*;
     use rstest::rstest;
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -445,8 +443,12 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
-        assert!(claims_values["report_data"] == "6368616c6c656e6765");
+        assert_eq!(claims[0].init_data, VerifiedData::NotProvided);
+        assert_eq!(
+            claims[0].report_data,
+            VerifiedData::Bound("6368616c6c656e6765".into())
+        );
+        let claims_values = &claims[0].claims;
         assert!(
             claims_values["tpm"]["pcr00"]
                 == "e15c44796beabf46abcec7c57e590942041e47497e4ec27571c8b7664f48dced"
@@ -468,8 +470,12 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
-        assert!(claims_values["report_data"] == report_data_hex);
+        assert_eq!(claims[0].init_data, VerifiedData::NotProvided);
+        assert_eq!(
+            claims[0].report_data,
+            VerifiedData::Bound(report_data_hex.to_owned())
+        );
+        let claims_values = &claims[0].claims;
         assert!(claims_values["tpm"]["pcr00"] == EVIDENCE_V2_PCR0);
     }
 
@@ -507,7 +513,12 @@ mod tests {
             )
             .await;
         let claims = result.unwrap();
-        let claims_values = claims[0].0.clone();
+        assert_eq!(claims[0].init_data, VerifiedData::NotProvided);
+        assert_eq!(
+            claims[0].report_data,
+            VerifiedData::Bound(hex::encode(report_data))
+        );
+        let claims_values = &claims[0].claims;
         assert!(
             claims_values["tpm"]["pcr00"]
                 == "afd689d0bb1c5f36f023fbaf574135f555a28a10c1f6b938d2a25e70c7783338"
@@ -721,7 +732,7 @@ mod tests {
         extend_claim(&mut claim, &tpm_quote).unwrap();
 
         let map = claim.as_object().unwrap();
-        assert_eq!(map.len(), 4);
+        assert_eq!(map.len(), 2);
         let tpm_map = map.get("tpm").unwrap().as_object().unwrap();
         assert_eq!(tpm_map.len(), 24);
 
@@ -730,10 +741,6 @@ mod tests {
             let value = tpm_map.get(&key).unwrap().as_str().unwrap();
             assert_eq!(value, hex::encode(pcr));
         }
-        let init_data = map.get("init_data").unwrap().as_str().unwrap();
-        assert_eq!(init_data, hex::encode(&tpm_quote.pcrs[INITDATA_PCR]));
-        let report_data = map.get("report_data").unwrap().as_str().unwrap();
-        assert_eq!(report_data, hex::encode(REPORT_DATA));
 
         // A sparse claim has been generated with "tpm2_quote -l sha256:0,1,2,3,4,5,6,7,11"
         // There are 9 PCRs in this quote, and we do need to assert that the missing ones are
@@ -743,7 +750,7 @@ mod tests {
         extend_claim(&mut claim, &sparse_quote).unwrap();
 
         let map = claim.as_object().unwrap();
-        assert_eq!(map.len(), 3);
+        assert_eq!(map.len(), 2);
         assert_eq!(map.get("init_data"), None);
         let tpm_map = map.get("tpm").unwrap().as_object().unwrap();
         assert_eq!(tpm_map.len(), 9);
@@ -772,16 +779,6 @@ mod tests {
         include_bytes!("../../test_data/az-snp-vtpm/aael-pcr23-pull-image.bin");
     const AAEL_MULTI_PCR17_PCR23: &[u8] =
         include_bytes!("../../test_data/az-snp-vtpm/aael-multi-pcr17-pcr23.bin");
-
-    #[test]
-    fn test_extend_eventlog_claim_none_is_noop() {
-        let mut claim = json!({});
-        let tpm_quote = load_tpm_quote();
-        let ccel = verify_eventlog(None, &tpm_quote.pcrs).unwrap();
-        assert!(ccel.is_none());
-        extend_eventlog_claim(&mut claim, ccel).unwrap();
-        assert!(claim.as_object().unwrap().is_empty());
-    }
 
     /// An example DRTM PCR (see `DRTM_PCR_MIN..=DRTM_PCR_MAX`) used across
     /// these tests to build events against.
@@ -830,16 +827,8 @@ mod tests {
         assert_eq!(result.is_ok(), expect_ok);
 
         if let Ok(ccel) = result {
-            let mut claim = json!({});
-            extend_eventlog_claim(&mut claim, ccel).unwrap();
-            let events = claim
-                .as_object()
-                .unwrap()
-                .get("uefi_event_logs")
-                .expect("claim should contain uefi_event_logs")
-                .as_array()
-                .unwrap();
-            assert_eq!(events.len(), 1);
+            let events = ccel.expect("expected event log");
+            assert_eq!(events.log.len(), 1);
         }
     }
 
@@ -861,19 +850,11 @@ mod tests {
         let mut tpm_quote = load_tpm_quote();
         tpm_quote.pcrs[DRTM_TEST_PCR as usize] = expected_drtm_pcr;
         tpm_quote.pcrs[APP_SUPPORT_PCR as usize] = expected_app_support_pcr;
-
+        let pcrs = get_pcrs(&tpm_quote).unwrap();
         let cc_eventlog = STANDARD.encode(AAEL_MULTI_PCR17_PCR23);
-        let mut claim = json!({});
-        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &tpm_quote.pcrs).unwrap();
-        extend_eventlog_claim(&mut claim, ccel).unwrap();
+        let ccel = verify_eventlog(Some(cc_eventlog.as_str()), &pcrs).unwrap();
 
-        let events = claim
-            .as_object()
-            .unwrap()
-            .get("uefi_event_logs")
-            .expect("claim should contain uefi_event_logs")
-            .as_array()
-            .unwrap();
-        assert_eq!(events.len(), 2);
+        let events = ccel.expect("expected event log");
+        assert_eq!(events.log.len(), 2);
     }
 }

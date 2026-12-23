@@ -13,11 +13,47 @@ is a JSON object composed from verifier output. In most cases, it follows this s
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `<tee-name>` | object | TEE-specific claims (for example: `tdx`, `sgx`, `snp`, `se`, `tpm`, `nvidia`, `hygondcu`, `az-tdx-vtpm`, `az-snp-vtpm`, `sample`, `csv`, `cca`) |
-| `report_data` | string | Hex/base64-encoded report data extracted from evidence (format depends on verifier) |
-| `init_data` | string | Hex/base64-encoded init-data hash extracted from evidence (when supported) |
-| `init_data_claims` | object | Parsed init-data claims (present when init-data plaintext is provided and verified, omitted otherwise) |
-| `runtime_data_claims` | object | Parsed runtime-data claims (present when structured report-data is provided and verified, omitted otherwise) |
+| `<tee-name>` | object | TEE-specific claims, including verified event logs when available |
+| `init_data` | string | Hex-encoded value that binds init data to the evidence |
+| `report_data` | string | Hex-encoded value that binds runtime data to the evidence |
+| `init_data_claims` | object | Parsed init data, when available |
+| `runtime_data_claims` | object | Structured runtime data, when available |
+
+For each device, AS emits `init_data` only if the supplied init data is
+cryptographically bound to that device's attestation evidence. The same
+rule applies independently to `report_data` and the supplied runtime data.
+If an optional input is absent or the binding is unsupported, AS omits
+both the hex string and its parsed claims. A verified digest without plaintext
+produces only the hex string. A missing required input or a binding mismatch
+fails verification.
+
+The Sample and Sample Device verifiers simulate attestation for testing.
+Sample echoes the supplied init data digest without verifying it. Treat
+claims from both test verifiers as untrusted.
+
+The table shows whether each field can appear and which value it contains.
+
+| Verifier | `init_data` binding | `report_data` binding |
+| --- | --- | --- |
+| Intel TDX (`tdx`) | Yes (MRCONFIGID or the `InitData` event digest in RTMR3) | Yes (REPORTDATA) |
+| Intel SGX (`sgx`) | Yes (CONFIGID) | Yes (REPORTDATA) |
+| AMD SEV-SNP (`snp`) | Yes (HOST_DATA) | Yes (REPORT_DATA) |
+| Azure TDX vTPM (`az-tdx-vtpm`) | Yes (SHA-256 PCR 8) | Yes (TPM quote nonce) |
+| Azure SEV-SNP vTPM (`az-snp-vtpm`) | Yes (SHA-256 PCR 8) | Yes (TPM quote nonce) |
+| TPM (`tpm`) | Yes (SHA-256 PCR 8) | Yes (quote nonce) |
+| Arm CCA (`cca`) | Yes (realm personalization value) | Yes (realm challenge) |
+| IBM Secure Execution (`se`) | No | Yes (user data field) |
+| Hygon CSV (`csv`) | No | Yes (report data field) |
+| Hygon DCU (`hygondcu`) | No | Yes (user data field) |
+| NVIDIA (`nvidia`) | No | Yes (SPDM nonce) |
+| NVIDIA DPU (`nvidia-dpu`) | No | Yes (challenge signed by the alias key) |
+| Sample (`sample`) | Simulated (unverified digest) | Yes (sample report data) |
+| Sample Device (`sampledevice`) | No | Yes (sample device report data) |
+
+These rules apply to the top-level fields. Evidence fields such as
+`tdx.quote.body.report_data` remain available independently.
+Verified event logs appear under `<tee-name>.uefi_event_logs` in policy input
+and `ear_attester_claims.claims.uefi_event_logs` in the token.
 
 `<tee-name>` matches the serialized [`Tee`](https://docs.rs/kbs-types/latest/kbs_types/enum.Tee.html) variant string (for example `az-tdx-vtpm`, not `az_tdx_vtpm`). In Rego, hyphenated keys must use bracket syntax, e.g. `input["az-tdx-vtpm"]`.
 
@@ -29,30 +65,35 @@ On the issued EAR token (draft-04), the same data is split by authority:
 | raw `report_data`, raw `init_data` | `ear_attester_claims.report_data` / `.init_data` |
 | `runtime_data_claims`, `init_data_claims` | `ear_verifier_claims.runtime_data` / `.init_data` |
 
-Minimal example:
+### Using bound data in an AS Rego policy
 
-```json
-{
-  "tdx": {
-    "quote": {
-      "body": {
-        "mr_td": "<hex>"
-      }
-    }
-  },
-  "report_data": "<hex>",
-  "init_data": "<hex>",
-  "init_data_claims": {},
-  "runtime_data_claims": {}
+Read the hex strings from `input.init_data` and `input.report_data`. Use
+`input.init_data_claims` and `input.runtime_data_claims` to inspect the
+corresponding parsed values.
+
+For example, add the following helper to the CPU policy and require
+`tdx_inputs_ok` inside the existing TDX `configuration` rule. This example
+assumes RVPS stores a list of allowed hex strings under `tdx_init_data`
+and the init data TOML contains `workload-id = "payments"` under `[data]`.
+
+```rego
+tdx_inputs_ok if {
+    input.tdx
+    input.init_data in query_reference_value("tdx_init_data")
+    input.report_data == input.tdx.quote.body.report_data
+    input.init_data_claims["workload-id"] == "payments"
+    input.runtime_data_claims["tee-pubkey"].kty == "RSA"
 }
 ```
+
+If any referenced field is absent, the helper does not match. For example,
+a caller that supplies only an init data digest can satisfy the `query_reference_value` check
+but cannot satisfy the `workload-id` check.
 
 ## Sample
 
 **This is only a test verifier**.
 - `sample.svn`: String. Version information of the sample evidence.
-- `sample.report_data`: String (Base64 Standard). Report data when generating the evidence.
-- `sample.init_data`: String (Base64 Standard). Init data hash.
 - `sample.launch_digest`: String. dummy launch digest used for policy testing. Always `abcde`.
 - `sample.platform_version.major`: Number. Sample platform major version. Always `1`.
 - `sample.platform_version.minor`: Number. Sample platform minor version. Always `4`.
@@ -62,7 +103,6 @@ Minimal example:
 
 **This is only a test verifier for device-class attestation**.
 - `sampledevice.svn`: String. Version information of the sample device evidence.
-- `sampledevice.report_data`: String (Base64 Standard). Report data when generating the evidence.
 
 ## Intel TDX
 
@@ -176,7 +216,6 @@ The following fields report the TD's current TCB level, as opposed to the level 
 - `["az-tdx-vtpm"].*`: claims inherit the fields from the [TDX layout](#intel-tdx).
 - `["az-tdx-vtpm"].tpm`: Object. TPM PCR values.
   - `["az-tdx-vtpm"].tpm.pcr{01,..,n}`: String (hex). SHA256 PCR registers for the TEE's vTPM quote.
-  - `["az-tdx-vtpm"].tpm.init_data`: **Optional**. String (hex). The register used as initdata digest (PCR 8).
 - `["az-tdx-vtpm"].uefi_event_logs`: **Optional**. Parsed per-event AAEL (Attestation Agent Eventlog) entries, present when the guest recorded runtime measurements (e.g. container image pulls). Replayed and matched against the PCR register each event actually targeted before being surfaced.
 
 > [!NOTE]
@@ -187,7 +226,6 @@ The following fields report the TD's current TCB level, as opposed to the level 
 - `["az-snp-vtpm"].*`: claims inherit the fields from the [SEV-SNP](#amd-sev-snp) layout.
 - `["az-snp-vtpm"].tpm`: Object. TPM PCR values.
   - `["az-snp-vtpm"].tpm.pcr{01,..,n}`: String (hex). SHA256 PCR registers for the TEE's vTPM quote.
-  - `["az-snp-vtpm"].tpm.init_data`: **Optional**. String (hex). The register used as initdata digest (PCR 8).
 - `["az-snp-vtpm"].uefi_event_logs`: **Optional**. Parsed per-event AAEL (Attestation Agent Eventlog) entries, present when the guest recorded runtime measurements (e.g. container image pulls). Replayed and matched against the PCR register each event actually targeted before being surfaced.
 
 Note: The TD Report and TD Quote are fetched during early boot in this TEE. Kernel, Initrd and rootfs are measured into the vTPM's registers.
@@ -199,7 +237,6 @@ Note: The TD Report and TD Quote are fetched during early boot in this TEE. Kern
 - `se.tag`: String (hex for 16 bytes). SE header tag.
 - `se.image_phkh`: String (hex). SE image public host key hash
 - `se.attestation_phkh`: String (hex). SE attestation public host key hash
-- `se.report_data`: String (hex for 64 bytes). Data provided by the user.
 
 ## Arm CCA
 
@@ -215,8 +252,6 @@ CCA claims are grouped into `cca.realm` and `cca.platform`:
 - `cca.platform`: Object. CCA Platform token claims.
   - `cca.platform.cca_platform_instance_id`: String (Base64 Standard). Hardware platform instance ID.
   - `cca.platform.cca_platform_implementation_id`: String (Base64 Standard). Hardware implementation ID.
-- `cca.report_data`: String (hex). report data derived from realm challenge
-- `cca.init_data`: String (hex). init data digest field, the same as `cca.realm.cca_realm_personalization_value`.
 
 ## NVIDIA
 
@@ -300,8 +335,6 @@ updated while the guest runs. Policies should check the launch TCB.
 
 ## TPM
 
-- `tpm.init_data`: String (hex). SHA256 PCR[08] value (hex)
-- `tpm.report_data`: String (hex). nonce from quote (hex)
 - `tpm.pcr00` ... `tpm.pcr23`: String (hex). SHA256 PCR values (hex; index count depends on quote)
 - `tpm.ak_public`: String (Base64 Standard). AK (Attestation Key) public key in PEM format (base64-encoded DER)
 
@@ -317,7 +350,6 @@ Each attestation report produces one set of claims under `hygondcu`. Multiple DC
   - `hygondcu.body.reserved`: String (hex for 128 bytes). Reserved field.
   - `hygondcu.body.sig_usage`: String (hex). The usage of the signature.
   - `hygondcu.body.sig_algo`: String (hex). The algorithm of the signature.
-- `hygondcu.report_data`: String (hex for 64 bytes). Same value as `body.user_data`.
 
 ## Hygon CSV
 
@@ -338,7 +370,6 @@ Each attestation report produces one set of claims under `hygondcu`. Multiple DC
 - `csv.user_pubkey_digest`: String (hex for 32 bytes). Pubkey digest of the session used to secure communication between user/hypervisor and PSP.
 - `csv.vm_id`: String (hex for 16 bytes). The identifier of the VM custommized by the guest owner.
 - `csv.vm_version`: String (hex for 16 bytes). The version info of the VM customized by the guest owner.
-- `csv.report_data`: String (hex for 64 bytes). The challenge data for the attestation.
 - `csv.mnonce`: String (hex for 16 bytes). The random nonce generated by user to protect struct TeeInfoSigner.
 - `csv.measure`: String (hex for 32 bytes). The launch digest of the VM.
 - `csv.anonce`:  String (hex for 4 bytes). The signature for the fields above.
