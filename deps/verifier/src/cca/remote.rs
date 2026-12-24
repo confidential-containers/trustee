@@ -6,7 +6,6 @@
 
 use super::*;
 use anyhow::Result;
-use base64::Engine;
 use config::Config;
 use core::result::Result::Ok;
 use ear::Ear;
@@ -84,20 +83,15 @@ pub async fn verify(config: Config, token: &[u8], expected_report_data: &Vec<u8>
     )
     .context("decrypting EAR with the decoding key")?;
 
-    if let Some(ref ear_nonce) = plain_ear.nonce {
-        let nonce_byte = base64::engine::general_purpose::URL_SAFE
-            .decode(ear_nonce.to_string())
-            .context("base64-decoding nonce from EAR")?;
-
-        if *expected_report_data != nonce_byte {
-            bail!(
-                "nonce verification failed: want {:02x?}, got {:02x?}",
-                *expected_report_data,
-                nonce_byte
-            );
-        }
-    } else {
+    let Some(ref ear_nonce) = plain_ear.nonce else {
         bail!("no nonce found in EAR")
+    };
+
+    if *ear_nonce != expected_report_data.as_slice() {
+        bail!(
+            "nonce verification failed: want {:02x?}, got {ear_nonce}",
+            expected_report_data
+        );
     }
 
     Ok(plain_ear)
