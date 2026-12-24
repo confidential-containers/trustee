@@ -116,6 +116,21 @@ hardware := 2 if {
 	input.snp.reported_tcb_tee in query_reference_value("snp_tee_svn")
 }
 
+# Venice does not report a boot loader or a microcode SVN in the TCB, so
+# the rule above can never be satisfied. Its ASP FW is validated with the
+# FMC, SNP and TEE SVNs instead.
+hardware := 2 if {
+	input.snp
+
+	input.snp.reported_tcb_bootloader == null
+	input.snp.reported_tcb_microcode == null
+
+	# Check the reported TCB to validate the ASP FW
+	input.snp.reported_tcb_fmc in query_reference_value("snp_fmc")
+	input.snp.reported_tcb_snp in query_reference_value("snp_snp_svn")
+	input.snp.reported_tcb_tee in query_reference_value("snp_tee_svn")
+}
+
 # For the 'configuration' trust claim 2 stands for
 # "The configuration is a known and approved config."
 #

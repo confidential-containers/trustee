@@ -276,18 +276,24 @@ not covered by TBS nor report_data_signature, thus not integrity-protected.
 - `snp.policy_migrate_ma`: Whether migration agent can be connected to guest
 - `snp.policy_single_socket`: Whether guest can be activated only on one socket
 - `snp.policy_smt_allowed`: Whether guest can run on a system with SMT enabled
-- `snp.reported_tcb_bootloader`: Reported SVN of ASP bootloader
-- `snp.reported_tcb_microcode`: Reported microcode version
+- `snp.reported_tcb_bootloader`: Reported SVN of ASP bootloader (`null` on Venice)
+- `snp.reported_tcb_fmc`: Reported SVN of FMC (`null` before Turin)
+- `snp.reported_tcb_microcode`: Reported microcode version (`null` on Venice)
 - `snp.reported_tcb_snp`: Reported SVN of SNP Firmware
 - `snp.reported_tcb_tee`: Reported SVN of ASP OS
-- `snp.launch_tcb_bootloader`: SVN of ASP bootloader when the guest was launched
-- `snp.launch_tcb_microcode`: Microcode version when the guest was launched
+- `snp.launch_tcb_bootloader`: SVN of ASP bootloader when the guest was launched (`null` on Venice)
+- `snp.launch_tcb_microcode`: Microcode version when the guest was launched (`null` on Venice)
 - `snp.launch_tcb_snp`: SVN of SNP Firmware when the guest was launched
 - `snp.launch_tcb_tee`: SVN of ASP OS when the guest was launched
 - `snp.signing_key`: Integer. Key that signed the report (`SIGNING_KEY` field): 0 = VCEK, 1 = VLEK (other values are defined by the SNP ABI)
 - `snp.author_key_en`: Whether the digest of an ID block author key is present in the report
+- `snp.current_etcb`, `snp.launch_etcb`, `snp.committed_etcb`: Object. Extended
+  TCB (ETCB) version, with the SVNs of `arg`, `dpe_driver`, `fhp_driver`,
+  `asp_os_driver`, `soc_driver`, `microcode`, `tmpm`, `pre_esid`, `boot_driver`,
+  `had_driver`, `art_rt`, `art_fmc`, `mp1` and `ip_key_manager` (`null` before Venice)
 
-The claims map includes the reported and the launch TCB versions.
+The claims map includes the reported and the launch TCB versions, and the
+extended TCB versions of Venice.
 An SEV-SNP Attestation Report contains four sets of TCB version information.
 Often all four values are the same, but sometimes the reported TCB might lag
 behind the true firmware version. This is done to minimize churn of policies
@@ -297,6 +303,16 @@ The reported TCB corresponds to the VCEK (or VLEK) that signed the report.
 The true TCB of the guest may be newer than this. The launch TCB is the TCB at
 the time the guest was launched, and it does not change if the firmware is
 updated while the guest runs. Policies should check the launch TCB.
+
+The claims are taken from the part of the report that is signed, so a field
+that a processor generation does not report is always `null`.
+
+The TCB version of Venice has neither a bootloader nor a microcode SVN, its
+firmware is identified by the FMC, SNP and TEE SVNs. The microcode SVN is part of
+the extended TCB (`snp.current_etcb.microcode`). The [default policy](../src/ear_token/ear_default_policy_cpu.rego)
+checks `snp.reported_tcb_fmc`, `snp.reported_tcb_snp` and `snp.reported_tcb_tee` of
+a Venice processor against the reference values `snp_fmc`, `snp_snp_svn` and
+`snp_tee_svn`.
 
 ## TPM
 

@@ -54,10 +54,13 @@ And if that lookup fails, the legacy flat format will be searched:
 ```
 
 Where:
-- `{hwid}` is the hardware ID of the AMD EPYC server in lowercase hexadecimal
+- `{hwid}` is the hardware ID of the AMD EPYC server in lowercase hexadecimal.
+  For Venice processors only the first 8 bytes of the hardware ID are used.
 - `{tcb_prefix}` is a TCB-parameter-based filename prefix in the format:
-  - For non-Turin processors: `bl{BL}_tee{TEE}_snp{SNP}_ucode{UCODE}`
+  - For Milan and Genoa processors: `bl{BL}_tee{TEE}_snp{SNP}_ucode{UCODE}`
   - For Turin processors: the above with `_fmc{FMC}` appended
+  - For Venice processors: `tee{TEE}_snp{SNP}_fmc{FMC}` (Venice does not report
+    a bootloader or microcode version in the TCB)
 
   Each parameter is zero-padded to 2 digits (e.g., `bl02_tee00_snp06_ucode21`)
 
@@ -79,7 +82,8 @@ vcek/
 
 The `<TCB prefix>` is derived from the certificate's TCB parameters and follows
 the format `bl{BL}_tee{TEE}_snp{SNP}_ucode{UCODE}` (with `_fmc{FMC}` appended for Turin
-processors). For example: `bl02_tee00_snp06_ucode21_vcek.der`
+processors, and `tee{TEE}_snp{SNP}_fmc{FMC}` for Venice processors). For example:
+`bl02_tee00_snp06_ucode21_vcek.der` or `tee01_snp08_fmc05_vcek.der`
 
 Trustee requires one unique certificate per physical AMD EPYC server that the
 KBS will be servicing. The server's hardware ID and certificate's URL can be
