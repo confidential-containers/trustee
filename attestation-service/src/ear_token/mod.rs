@@ -66,8 +66,8 @@ pub struct EarTokenConfiguration {
     /// Whether to include all available information in the attestation token.
     /// In some cases the token will be very large.
     /// If verbose is set to false, some fields will be excluded.
-    /// For example, the raw evidence of additional devices will not be in
-    /// the token.
+    /// The raw evidence of additional devices will not be in the token, and
+    /// of the eventlog only the entries recorded by the attestation agent.
     /// Default: True
     #[serde(default = "default_verbose_token")]
     pub verbose_token: bool,
