@@ -3325,7 +3325,10 @@ dependencies = [
  "google-cloud-auth",
  "google-cloud-gax",
  "google-cloud-rpc",
+ "google-cloud-wkt",
+ "h2 0.4.20",
  "http 1.5.0",
+ "http-body 1.1.0",
  "http-body-util",
  "hyper 1.13.1",
  "lazy_static",
@@ -3334,22 +3337,27 @@ dependencies = [
  "opentelemetry_sdk",
  "percent-encoding",
  "pin-project",
+ "prost",
+ "prost-types",
  "reqwest 0.13.5",
  "rustc_version",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "tonic",
+ "tonic-prost",
+ "tower",
  "tracing",
  "tracing-opentelemetry",
 ]
 
 [[package]]
 name = "google-cloud-iam-v1"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48f0895fa7b7bd70629ae58daaa962677e93a72c251b2f297bc058a035940821"
+checksum = "0289f0bb2ebe508707e51331e2e12e1ce049b04caad52759e564abceccfb0c76"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3365,9 +3373,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-location"
-version = "1.12.0"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c01fde700ea72005d09d5c37e6837fa9460f2ec6b20a147db46c248b63b4519"
+checksum = "6971f7e249403d393f359ad008f1aa51bf991534085339514a109310c292751e"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3377,6 +3385,40 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
+ "tracing",
+]
+
+[[package]]
+name = "google-cloud-longrunning"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92d65464e5b1657e08a1ac84226bb662373b913cd3ad2ce56a4f8ae34ea94963"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "google-cloud-gax",
+ "google-cloud-gax-internal",
+ "google-cloud-rpc",
+ "google-cloud-wkt",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tracing",
+]
+
+[[package]]
+name = "google-cloud-lro"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88dedc739a889619d0be6ba9f90bd99e450a921f035e16b81a2e282cb8347e86"
+dependencies = [
+ "google-cloud-gax",
+ "google-cloud-gax-internal",
+ "google-cloud-longrunning",
+ "google-cloud-rpc",
+ "google-cloud-wkt",
+ "serde",
+ "tokio",
  "tracing",
 ]
 
@@ -3395,9 +3437,9 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-secretmanager-v1"
-version = "2.0.0"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6373a046c9b9d140f6fe90d33b58044cef05e6218947d7b87e15f4d8263a3e0e"
+checksum = "64afeed3fffc98b33630d5b05c1e6437badd2d7f49f1f757e4f6d913536409c4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3405,6 +3447,8 @@ dependencies = [
  "google-cloud-gax-internal",
  "google-cloud-iam-v1",
  "google-cloud-location",
+ "google-cloud-longrunning",
+ "google-cloud-lro",
  "google-cloud-rpc",
  "google-cloud-wkt",
  "serde",
