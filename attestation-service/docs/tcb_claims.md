@@ -220,9 +220,9 @@ CCA claims are grouped into `cca.realm` and `cca.platform`:
 
 ## NVIDIA
 
-The local verifier mode only supports Hopper and returns the following claims.
+The local verifier mode returns the following claims.
 
-- `arch`: Device architecture. Only `Hopper` is supported
+- `arch`: Device architecture, as reported by the attester. Not covered by the report signature.
 - `measurements`: List of measurements and its respective index
 - `uuid`: Device UUID
 - `config.board_id`: Board ID

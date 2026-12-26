@@ -7,8 +7,7 @@ the NVIDIA Remote Attestation Service. Depends on `nvidia-nvat` feature.
 RIM and OCSP service. Depends on `nvidia-nvat` feature.
 * **Remote** Uses the NVIDIA Remote Attestation Service directly. This is similar
 to `NvRemote`, but does not depend on `libnvat`.
-* **Local** Extracts and verifies evidence locally with no dependencies. Only
-Hopper GPUs are supported; for Blackwell GPUs use one of the modes above. Users
+* **Local** Extracts and verifies evidence locally with no dependencies. Users
 must provide reference values and policy. Revocation is not supported.
 
 Using a mode that depends on a remote NVIDIA service for attestation
@@ -57,7 +56,11 @@ these as TCB claims.
 
 ## Local verifier
 The `Local` verifier will parse the hardware evidence (SPDM messages) and extract the measurements.
-The policy can then compare these measurements with reference values. Only Hopper GPUs are supported.
+The policy can then compare these measurements with reference values.
+The FWID is read from the TCG DiceTcbInfoAlias extension (OID 2.23.133.5.4.1.1) of the device
+certificate when present, otherwise from OID 2.23.133.5.4.1, which NVIDIA uses with a vendor-specific layout.
+See [DICE Attestation Architecture](https://trustedcomputinggroup.org/resource/dice-attestation-architecture/),
+section 6.1.1.3.
 
 ## Remote verifier
 The `Remote` verifier uses the NVIDIA NRAS service to validate the evidence.

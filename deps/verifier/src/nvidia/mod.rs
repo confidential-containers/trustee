@@ -30,7 +30,8 @@ use crate::nvidia::nras_jwks::NrasJwks;
 use crate::nvidia::nras_response::NrasResponse;
 use crate::nvidia::report::NvidiaAttestationReport;
 
-const HOPPER_SIGNATURE_LENGTH: usize = 96;
+/// ECDSA P-384 signature (r || s) at the end of the attestation report.
+const REPORT_SIGNATURE_LENGTH: usize = 96;
 
 /// Only SPDM Version 1.1 is supported
 pub const SPDM_VERSION_SUPPORTED: u8 = 0x11;
@@ -358,8 +359,8 @@ impl Nvidia {
         device: NvDeviceReportAndCert,
         expected_nonce_vec: Vec<u8>,
     ) -> Result<(TeeEvidenceParsedClaim, String)> {
-        // Only Hopper GPU is supported for local verification.
-        if device.arch != Architecture::Hopper {
+        // NVSwitch evidence is not parsed by the local verifier.
+        if device.arch == Architecture::LS10 {
             bail!("Device architecture not supported");
         }
 
@@ -380,7 +381,7 @@ impl Nvidia {
 
         let report = NvidiaAttestationReport::try_new(
             report_vec.as_slice(),
-            HOPPER_SIGNATURE_LENGTH,
+            REPORT_SIGNATURE_LENGTH,
             cert_chain_vec.as_slice(),
             expected_nonce_vec.as_slice(),
         )?;
@@ -500,7 +501,7 @@ mod tests {
 
         let report = NvidiaAttestationReport::try_new(
             report_vec.as_slice(),
-            HOPPER_SIGNATURE_LENGTH,
+            REPORT_SIGNATURE_LENGTH,
             cert_chain_bytes,
             expected_nonce_vec.as_slice(),
         )
@@ -525,7 +526,6 @@ mod tests {
     #[case::local_verifier("local", "931d8dd0add203ac3d8b4fbde75e115278eefcdceac5b87671a748f32364dfcb", include_str!("../../test_data/nvidia/hopperAttestationReport.txt"), include_str!("../../test_data/nvidia/hopper_cert_chain_case1.txt"), Architecture::Hopper)]
     #[case::remote_verifier("remote", "931d8dd0add203ac3d8b4fbde75e115278eefcdceac5b87671a748f32364dfcb", include_str!("../../test_data/nvidia/hopperAttestationReport.txt"), include_str!("../../test_data/nvidia/hopper_cert_chain_case1.txt"), Architecture::Hopper)]
     // Blackwell GPU evidence
-    #[ignore] // This GPU/driver not supported by local verifier
     #[case::local_verifier_blackwell_coco("local", "d622979b6c3ab8b8e7b30a43f2dc7f553ebbc187536231d531effa496ec03fb5", include_str!("../../test_data/nvidia/blackwell_coco_report.txt"), include_str!("../../test_data/nvidia/blackwell_coco_certs.txt"), Architecture::Blackwell)]
     #[case::remote_verifier_blackwell_coco("remote", "d622979b6c3ab8b8e7b30a43f2dc7f553ebbc187536231d531effa496ec03fb5", include_str!("../../test_data/nvidia/blackwell_coco_report.txt"), include_str!("../../test_data/nvidia/blackwell_coco_certs.txt"), Architecture::Blackwell)]
     #[case::nvlocal_verifier_blackwell_coco("nvlocal", "d622979b6c3ab8b8e7b30a43f2dc7f553ebbc187536231d531effa496ec03fb5", include_str!("../../test_data/nvidia/blackwell_coco_report.txt"), include_str!("../../test_data/nvidia/blackwell_coco_certs.txt"), Architecture::Blackwell)]
