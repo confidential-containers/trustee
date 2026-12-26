@@ -41,6 +41,7 @@ az-snp-vtpm-verifier = [
     "eventlog",
     "serde_with",
     "sev",
+    "sev_v7",
     "snp-verifier",
     "tss-esapi",
 ]
@@ -100,13 +101,19 @@ scroll = { version = "0.13.0", default-features = false, features = [
 serde.workspace = true
 serde_json.workspace = true
 serde_with = { workspace = true, optional = true }
-# note: this one is overriden in the workspace Cargo.toml, because the
-# 7.1.0 version doesn't build w/ sev + serde features enabled. The
-# override can be removed once 7.2.0 is released
-sev = { version = "7", default-features = false, features = [
+# AMD SEV-SNP verifier. 9.x is required for Venice (EPYC family 1Ah models
+# 50h-5Fh/C0h-CFh) attestation reports: version 6 reports, Option<> bootloader
+# and microcode in TcbVersion, and the ETCB fields.
+sev = { version = "9", default-features = false, features = [
     "openssl",
     "snp",
     "serde",
+], optional = true }
+# az-snp-vtpm re-exports the sev 7.x AttestationReport type, so the Azure
+# verifier needs the matching sev 7.x ByteParser trait. Only used by
+# az_snp_vtpm; remove once az-snp-vtpm moves to sev 9.x.
+sev_v7 = { package = "sev", version = "7", default-features = false, features = [
+    "snp",
 ], optional = true }
 sha2.workspace = true
 tokio = { workspace = true, optional = true }

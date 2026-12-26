@@ -29,7 +29,8 @@ use openssl::x509::X509;
 use openssl::{ec::EcKey, ecdsa, sha::sha384};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sev::parser::ByteParser;
+// az-snp-vtpm re-exports the sev 7.x AttestationReport, see sev_v7 in Cargo.toml
+use sev_v7::parser::ByteParser;
 use std::collections::BTreeMap;
 use thiserror::Error;
 use tracing::{debug, instrument};
@@ -222,9 +223,9 @@ impl Verifier for AzSnpVtpm {
         };
         let vcek = Vcek(vcek_x509);
 
-        let snp_report = hcl_report.try_into()?;
-        let proc_gen =
-            get_processor_generation(&snp_report).context("Failed to get CPU Generation")?;
+        let snp_report: AttestationReport = hcl_report.try_into()?;
+        let proc_gen = get_processor_generation(snp_report.cpuid_fam_id, snp_report.cpuid_mod_id)
+            .context("Failed to get CPU Generation")?;
 
         let Some(vendor_certs) = CERT_CHAINS.get(&proc_gen) else {
             return Err(CertError::VcekValidationFailed(format!("{:?}", proc_gen)).into());
