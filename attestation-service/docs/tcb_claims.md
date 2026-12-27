@@ -64,7 +64,7 @@ For example:
 
 | Claim | Type and encoding | Origin | Semantics | Verification basis | Availability |
 | --- | --- | --- | --- | --- | --- |
-| `snp.launch_tcb_snp` | Number | Evidence | SVN of the SNP firmware when the guest was launched. It does not change if the firmware is updated while the guest runs | Field of the attestation report, whose signature is checked against the VCEK or VLEK | Report version 3 and later |
+| `input.snp.launch_tcb_snp` | Number | Directly from the evidence, the LAUNCH_TCB field of the attestation report | SVN of the SNP firmware when the guest was launched. It does not change if the firmware is updated while the guest runs. A policy uses it to check which firmware the guest was launched under | Signed field of the evidence. The report signature is checked against the VCEK or VLEK | Milan, Genoa and Turin. Report versions 3 to 5 |
 
 This layout is being tried out, see [#1781](https://github.com/confidential-containers/trustee/issues/1781). The sections below are unchanged.
 
