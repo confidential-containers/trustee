@@ -492,6 +492,31 @@ admin_socket_path = "/run/spire/sockets/admin.sock"
 
 Detailed [documentation](plugins/spire.md).
 
+#### HTTP proxy plugin
+
+Build KBS with the `proxy-plugin` Cargo feature, then register the `proxy`
+plugin to expose named HTTP or HTTPS upstreams through
+`/kbs/v0/proxy/{name}/{path}` for `GET`, `POST`, `PUT`, and `DELETE` requests.
+KBS authenticates the request and evaluates its resource
+policy before forwarding the HTTP method and body. Use `data.method` in the
+policy to restrict which operations a guest may perform.
+
+```toml
+[[plugins]]
+name = "proxy"
+upstreams = [
+  { name = "web", endpoint = "https://web.example.com" },
+  { name = "api", endpoint = "https://api.example.com" },
+]
+```
+
+The optional boolean `encrypt_response` defaults to `true`. KBS encrypts
+successful responses to the guest's attested public key for every upstream
+and supported method. Set `encrypt_response = false` in the proxy's
+`[[plugins]]` entry if your clients require the raw upstream response body.
+
+See the [proxy plugin guide](plugins/proxy.md) for policy, limits, and client examples.
+
 #### External Plugin Configuration
 
 External plugins extend KBS with custom gRPC-backed endpoints. A single `[[plugins]]` entry

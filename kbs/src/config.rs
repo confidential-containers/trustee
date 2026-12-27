@@ -727,6 +727,15 @@ mod tests {
     }
 
     #[test]
+    fn proxy_config_requires_proxy_feature() {
+        let config = serde_json::from_value::<PluginsConfig>(json!({
+            "name": "proxy",
+            "upstreams": [{"name": "web", "endpoint": "https://web.example.com"}]
+        }));
+        assert_eq!(config.is_ok(), cfg!(feature = "proxy-plugin"));
+    }
+
+    #[test]
     fn config_load_error_includes_path_and_section_hint() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("kbs.toml");
