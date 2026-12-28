@@ -55,7 +55,7 @@ pub fn verify(config: Config, token: &Vec<u8>, expected_report_data: &Vec<u8>) -
     }
 
     // Check that the challenge in the Realm token matches the expected_report_data
-    if *expected_report_data != e.realm_claims.challenge {
+    if *expected_report_data != *e.realm_claims.challenge() {
         bail!("realm token challenge claim does not match expected_report_data");
     }
 
@@ -65,7 +65,7 @@ pub fn verify(config: Config, token: &Vec<u8>, expected_report_data: &Vec<u8>) -
         realm_annotated_evidence(&e).context("synthesizing CCA Realm TCB claims-set")?;
 
     let mut realm_appraisal = Appraisal::new();
-    realm_appraisal.annotated_evidence = realm_annotated_evidence;
+    realm_appraisal.attester_claims = realm_annotated_evidence;
     realm_appraisal.trust_vector = realm_tvec;
     realm_appraisal.update_status_from_trust_vector();
 
@@ -74,7 +74,7 @@ pub fn verify(config: Config, token: &Vec<u8>, expected_report_data: &Vec<u8>) -
         platform_annotated_evidence(&e).context("syntesizing CCA Platform TCB claims-set")?;
 
     let mut platform_appraisal = Appraisal::new();
-    platform_appraisal.annotated_evidence = platform_annotated_evidence;
+    platform_appraisal.attester_claims = platform_annotated_evidence;
     platform_appraisal.trust_vector = platform_tvec;
     platform_appraisal.update_status_from_trust_vector();
 
@@ -89,6 +89,9 @@ pub fn verify(config: Config, token: &Vec<u8>, expected_report_data: &Vec<u8>) -
             ("CCA_REALM".to_string(), realm_appraisal),
         ]),
         iat: 0,                        // not relevant
+        exp: None,                     // not relevant
+        status: None,                  // not relevant
+        topology: None,                // not relevant
         nonce: None,                   // not relevant
         raw_evidence: None,            // not relevant
         extensions: Extensions::new(), // not relevant
@@ -101,14 +104,14 @@ pub fn verify(config: Config, token: &Vec<u8>, expected_report_data: &Vec<u8>) -
 fn realm_annotated_evidence(e: &Evidence) -> Result<BTreeMap<String, RawValue>> {
     // TODO(tho) switch encoding to Base16.
     // See https://github.com/confidential-containers/trustee/issues/372
-    let pv = general_purpose::STANDARD.encode(e.realm_claims.perso);
-    let rim = general_purpose::STANDARD.encode(e.realm_claims.rim.clone());
-    let rem0 = general_purpose::STANDARD.encode(e.realm_claims.rem[0].clone());
-    let rem1 = general_purpose::STANDARD.encode(e.realm_claims.rem[1].clone());
-    let rem2 = general_purpose::STANDARD.encode(e.realm_claims.rem[2].clone());
-    let rem3 = general_purpose::STANDARD.encode(e.realm_claims.rem[3].clone());
-    let nonce = general_purpose::STANDARD.encode(e.realm_claims.challenge);
-    let hash_algo_id = e.realm_claims.hash_alg.clone();
+    let pv = general_purpose::STANDARD.encode(e.realm_claims.perso());
+    let rim = general_purpose::STANDARD.encode(e.realm_claims.rim());
+    let rem0 = general_purpose::STANDARD.encode(&e.realm_claims.rem()[0]);
+    let rem1 = general_purpose::STANDARD.encode(&e.realm_claims.rem()[1]);
+    let rem2 = general_purpose::STANDARD.encode(&e.realm_claims.rem()[2]);
+    let rem3 = general_purpose::STANDARD.encode(&e.realm_claims.rem()[3]);
+    let nonce = general_purpose::STANDARD.encode(e.realm_claims.challenge());
+    let hash_algo_id = e.realm_claims.hash_alg().clone();
 
     // I am making the choice of reporting only the claims that are related to
     // (currently) unvalidate pieces of the TCB.  The assumption is that CCA
@@ -131,8 +134,8 @@ fn realm_annotated_evidence(e: &Evidence) -> Result<BTreeMap<String, RawValue>> 
 }
 
 fn platform_annotated_evidence(e: &Evidence) -> Result<BTreeMap<String, RawValue>> {
-    let instance_id = general_purpose::STANDARD.encode(e.platform_claims.inst_id);
-    let implementation_id = general_purpose::STANDARD.encode(e.platform_claims.impl_id);
+    let instance_id = general_purpose::STANDARD.encode(e.platform_claims.inst_id());
+    let implementation_id = general_purpose::STANDARD.encode(e.platform_claims.impl_id());
 
     // only report class and instance information for the appraised platform
     let j = json!({
