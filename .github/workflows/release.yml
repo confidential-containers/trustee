@@ -176,7 +176,7 @@ jobs:
             target: reference-value-provider-service
             tag_prefix: ''
           - source: kbs-client-image
-            target: kbs-client
+            target: kbs-client-image
             tag_prefix: ''
     steps:
       - name: Set up Docker Buildx
@@ -219,7 +219,7 @@ jobs:
           docker buildx imagetools inspect "${dst}"
 
   publish-kbs-client-binary:
-    name: Publish kbs-client binary (${{ matrix.arch }})
+    name: Publish kbs-client ORAS artifact (${{ matrix.arch }})
     needs: [validate, preflight]
     runs-on: ubuntu-24.04
     permissions:

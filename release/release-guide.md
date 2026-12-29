@@ -81,24 +81,31 @@ to be re-run. Otherwise the next version (`0.24.0`) is released.
 
 ## Images published
 
-| Repository                                                         | Source image (staged) | Tag                    |
-|--------------------------------------------------------------------|-----------------------|------------------------|
-| `ghcr.io/confidential-containers/key-broker-service`               | `kbs-grpc-as`         | `v0.23.0`              |
-| `ghcr.io/confidential-containers/key-broker-service`               | `kbs`                 | `built-in-as-v0.23.0`  |
-| `ghcr.io/confidential-containers/key-broker-service`               | `kbs-ita-as`          | `ita-as-v0.23.0`       |
-| `ghcr.io/confidential-containers/attestation-service`              | `coco-as-grpc`        | `v0.23.0`              |
-| `ghcr.io/confidential-containers/attestation-service`              | `coco-as-restful`     | `rest-v0.23.0`         |
-| `ghcr.io/confidential-containers/reference-value-provider-service` | `rvps`                | `v0.23.0`              |
-| `ghcr.io/confidential-containers/kbs-client`                       | `kbs-client-image`    | `v0.23.0`              |
+| Repository                                                         | Source image (staged) | Tag                   |
+|--------------------------------------------------------------------|-----------------------|-----------------------|
+| `ghcr.io/confidential-containers/key-broker-service`               | `kbs-grpc-as`         | `v0.23.0`             |
+| `ghcr.io/confidential-containers/key-broker-service`               | `kbs`                 | `built-in-as-v0.23.0` |
+| `ghcr.io/confidential-containers/key-broker-service`               | `kbs-ita-as`          | `ita-as-v0.23.0`      |
+| `ghcr.io/confidential-containers/attestation-service`              | `coco-as-grpc`        | `v0.23.0`             |
+| `ghcr.io/confidential-containers/attestation-service`              | `coco-as-restful`     | `rest-v0.23.0`        |
+| `ghcr.io/confidential-containers/reference-value-provider-service` | `rvps`                | `v0.23.0`             |
+| `ghcr.io/confidential-containers/kbs-client-image`                 | `kbs-client-image`    | `v0.23.0`             |
 
 `kbs-ita-as` (the KBS with the Intel Trust Authority attestation service) is built for `x86_64` and
 `s390x` only, and the staging workflow publishes only per-arch tags for it
 (`staged-images/kbs-ita-as:<commit>-<arch>`). The release workflow combines them into one
 multi-arch image.
 
-`kbs-client` is the container image built from `kbs/docker/kbs-client-image/Dockerfile`, tagged like
-the other components. Until now only the staged kbs-client was published; publishing a release
-version is new with this process.
+`kbs-client-image` is the runnable container image built from
+`kbs/docker/kbs-client-image/Dockerfile`, tagged like the other components. It is published to
+`ghcr.io/confidential-containers/kbs-client-image`, separately from the ORAS binary artifacts in
+`ghcr.io/confidential-containers/kbs-client`.
+
+## ORAS artifacts published
+
+| Repository                                   | Source artifact (staged) | Tag                          |
+|----------------------------------------------|--------------------------|------------------------------|
+| `ghcr.io/confidential-containers/kbs-client` | `kbs-client`             | `sample_only-v0.23.0-<arch>` |
 
 The kbs-client binary (an ORAS artifact, not a container) is copied, not rebuilt, from the staged
 `staged-images/kbs-client:sample_only-<commit>-<arch>` (built when the release PR merged to `main`)
