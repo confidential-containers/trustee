@@ -273,16 +273,16 @@ impl OpaqueData {
     ///
     /// E.g.:
     /// bytes = b'\x00\x9f\x00\x96\x01\x00\x00\x00'
-    /// vbios version = 96.00.9f.00.01
+    /// vbios version = 96.00.9F.00.01
     fn format_vbios_version(bytes: &[u8]) -> Option<String> {
         let mut version = bytes
             .get(..bytes.len() / 2)?
             .iter()
             .rev()
-            .map(|byte| format!("{:02x}", byte))
+            .map(|byte| format!("{:02X}", byte))
             .collect::<Vec<String>>()
             .join(".");
-        version = format!("{}.{:02x}", version, bytes.get(bytes.len() / 2)?,);
+        version = format!("{}.{:02X}", version, bytes.get(bytes.len() / 2)?,);
 
         Some(version)
     }
@@ -576,5 +576,33 @@ impl fmt::Display for OpaqueDataType {
             OpaqueDataType::FeatureFlag => write!(f, "feature_flag"),
             OpaqueDataType::Invalid => write!(f, "invalid"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OpaqueData;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::documented_example(
+        &[0x00, 0x9f, 0x00, 0x96, 0x01, 0x00, 0x00, 0x00],
+        Some("96.00.9F.00.01")
+    )]
+    #[case::lowercase_hex_in_both_parts(
+        &[0xab, 0xcd, 0xef, 0xfa, 0xbc, 0x00, 0x00, 0x00],
+        Some("FA.EF.CD.AB.BC")
+    )]
+    #[case::zero_padding(
+        &[0x01, 0x02, 0x03, 0x04, 0x05, 0x00, 0x00, 0x00],
+        Some("04.03.02.01.05")
+    )]
+    #[case::ignores_trailing_bytes(
+        &[0x00, 0x9f, 0x00, 0x96, 0x01, 0xaa, 0xbb, 0xcc],
+        Some("96.00.9F.00.01")
+    )]
+    #[case::empty_input(&[], None)]
+    fn test_format_vbios_version(#[case] bytes: &[u8], #[case] expected: Option<&str>) {
+        assert_eq!(OpaqueData::format_vbios_version(bytes).as_deref(), expected);
     }
 }
