@@ -167,6 +167,97 @@ mod tests {
     use serde_json::json;
     use std::fs;
 
+    #[tokio::test]
+    async fn test_gpu_image_sample_policy() {
+        use crate::rego::Regorus;
+
+        let image = "registry.example.org/inference@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let input = json!({"submods": {
+            "cpu0": {
+                "ear_status": "affirming",
+                "ear_attester_claims": {"tee": "tdx"},
+                "ear.trustee.identifiers": {
+                    "validated": {"pod-image": [image], "pod-image-count": 1}
+                }
+            },
+            "gpu0": {
+                "ear_status": "affirming",
+                "ear_attester_claims": {"tee": "nvidia"}
+            }
+        }});
+        let resource = json!({
+            "plugin": "resource",
+            "resource-path": ["example", "inference", "input"],
+            "query": {}
+        });
+        let allowed = async |claims: &serde_json::Value, data: &serde_json::Value| {
+            let rule = "data.policy.allow";
+            let result = Regorus::default()
+                .evaluate(
+                    Some(data.to_string()),
+                    claims.to_string(),
+                    include_str!("../../../../kbs/sample_policies/gpu_image.rego").into(),
+                    vec![rule.to_string()],
+                    vec![],
+                )
+                .await
+                .unwrap();
+            result.eval_rules_result[rule]
+                .as_ref()
+                .unwrap()
+                .as_bool()
+                .unwrap()
+        };
+
+        assert!(allowed(&input, &resource).await);
+        for name in ["cpu0", "gpu0"] {
+            let mut missing = input.clone();
+            missing["submods"].as_object_mut().unwrap().remove(name);
+            assert!(!allowed(&missing, &resource).await, "missing {name}");
+            let mut wrong_type = input.clone();
+            wrong_type["submods"][name]["ear_attester_claims"]["tee"] = json!("sample");
+            assert!(!allowed(&wrong_type, &resource).await);
+            let mut changed = input.clone();
+            changed["submods"][name]["ear_status"] = json!("warning");
+            assert!(!allowed(&changed, &resource).await);
+            changed["submods"][name]
+                .as_object_mut()
+                .unwrap()
+                .remove("ear_status");
+            assert!(!allowed(&changed, &resource).await);
+        }
+        let mut changed = input.clone();
+        changed["submods"]["gpu1"] = input["submods"]["gpu0"].clone();
+        assert!(!allowed(&changed, &resource).await);
+        let mut changed = input.clone();
+        let ids = &mut changed["submods"]["cpu0"]["ear.trustee.identifiers"];
+        ids["unvalidated"] = ids["validated"].take();
+        assert!(!allowed(&changed, &resource).await);
+        for (images, count) in [
+            (json!(["registry.example.org/inference:latest"]), 1),
+            (json!([image.replace("0123", "4321")]), 1),
+            (json!([image, image]), 1),
+            (json!([image]), 2),
+        ] {
+            let mut changed = input.clone();
+            changed["submods"]["cpu0"]["ear.trustee.identifiers"]["validated"] =
+                json!({"pod-image": images, "pod-image-count": count});
+            assert!(
+                !allowed(&changed, &resource).await,
+                "{images} count={count}"
+            );
+        }
+        let mut other = resource.clone();
+        other["resource-path"][2] = json!("another");
+        assert!(!allowed(&input, &other).await);
+        let mut other = resource.clone();
+        other["query"] = json!({"version": "alternate"});
+        assert!(!allowed(&input, &other).await);
+        let mut other = resource.clone();
+        other["plugin"] = json!("other");
+        assert!(!allowed(&input, &other).await);
+    }
+
     #[rstest]
     #[case(
     "test_data/policy_1.rego",
